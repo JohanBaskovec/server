@@ -4,6 +4,9 @@
 # then replaces the old ones. Run by valhalla-map.service, inside Valhalla's
 # files (/opt/valhalla/root) as the user valhalla, where /data is
 # /var/lib/valhalla. If anything fails, the old map stays.
+#
+# It also downloads the terrain's altitude (Tilezen's open data on AWS, once:
+# it doesn't change), for voyage's climbs; the map is fine without it.
 set -euo pipefail
 
 URL=${VALHALLA_MAP_URL:-https://download.geofabrik.de/europe/france-latest.osm.pbf}
@@ -11,11 +14,14 @@ URL=${VALHALLA_MAP_URL:-https://download.geofabrik.de/europe/france-latest.osm.p
 # Cité to the Louvre).
 CHECK_FROM=${VALHALLA_CHECK_FROM:-48.8530,2.3499}
 CHECK_TO=${VALHALLA_CHECK_TO:-48.8606,2.3376}
+# Mainland France and Corsica (west,south,east,north), ≈ 1.5 GB of altitudes.
+ELEVATION_BBOX=${VALHALLA_ELEVATION_BBOX:--5.2,41.3,9.6,51.1}
 
 # Valhalla's settings: only this machine may ask it (voyage), two threads.
 config() { # directory of the tiles
     valhalla_build_config \
         --mjolnir-tile-dir "$1/tiles" --mjolnir-tile-extract "$1/tiles.tar" \
+        --additional-data-elevation /data/elevation/ \
         --mjolnir-admin '' --mjolnir-timezone '' --mjolnir-traffic-extract '' --mjolnir-concurrency 2 \
         --httpd-service-listen tcp://127.0.0.1:8002
 }
@@ -38,6 +44,22 @@ if [ "$(md5sum <map.osm.pbf | cut -d' ' -f1)" != "$(cut -d' ' -f1 map.osm.pbf.md
 fi
 echo "downloaded: $(($(stat -c %s map.osm.pbf) / 1000000)) MB"
 
+# Before the tiles: they then know the slopes (walking and cycling routes).
+# Only the missing ones are downloaded; damaged ones are removed first, to be
+# downloaded again.
+check_altitude() {
+    find /data/elevation -name '*.hgt.gz' -print0 | while IFS= read -r -d '' f; do
+        gzip -t "$f" 2>/dev/null || { echo "damaged, removed: $f" >&2; rm -f "$f"; }
+    done
+}
+echo "downloading the terrain's altitude (the first time: ≈ 1.5 GB)"
+mkdir -p /data/elevation
+check_altitude
+valhalla_build_elevation --from-bbox "$ELEVATION_BBOX" --outdir /data/elevation --parallelism 2 ||
+    echo "warning: the terrain's altitude is incomplete; it will be completed next time" >&2
+check_altitude
+echo "altitude: $(find /data/elevation -name '*.hgt.gz' | wc -l) tiles, $(du -sm /data/elevation | cut -f1) MB"
+
 echo "building the tiles (an hour or more)"
 config /data/build >valhalla.json
 valhalla_build_tiles -c valhalla.json map.osm.pbf
@@ -52,6 +74,10 @@ grep -q '"trip"' check.json || {
     cat check.log check.json >&2
     exit 1
 }
+# The altitude there: only a warning, the map works without it.
+valhalla_service valhalla.json height "{\"shape\":[$(point "$CHECK_FROM")]}" >height.json 2>/dev/null || true
+grep -q '"height":\[[0-9]' height.json ||
+    echo "warning: no terrain altitude at $CHECK_FROM: $(head -c 300 height.json)" >&2
 
 config /data >../valhalla.json.new
 mv tiles.tar ../tiles.tar.new
