@@ -1,0 +1,57 @@
+#!/bin/bash
+# Valhalla's map of France: downloads it from Geofabrik (OpenStreetMap
+# extracts, updated daily), builds Valhalla's tiles, checks them, and only
+# then replaces the old ones. Run by valhalla-map.service, inside Valhalla's
+# files (/opt/valhalla/root) as the user valhalla, where /data is
+# /var/lib/valhalla. If anything fails, the old map stays.
+set -euo pipefail
+
+URL=${VALHALLA_MAP_URL:-https://download.geofabrik.de/europe/france-latest.osm.pbf}
+# A short walk that must follow the streets on the new map (Paris, Île de la
+# Cité to the Louvre).
+CHECK_FROM=${VALHALLA_CHECK_FROM:-48.8530,2.3499}
+CHECK_TO=${VALHALLA_CHECK_TO:-48.8606,2.3376}
+
+# Valhalla's settings: only this machine may ask it (voyage), two threads.
+config() { # directory of the tiles
+    valhalla_build_config \
+        --mjolnir-tile-dir "$1/tiles" --mjolnir-tile-extract "$1/tiles.tar" \
+        --mjolnir-admin '' --mjolnir-timezone '' --mjolnir-traffic-extract '' --mjolnir-concurrency 2 \
+        --httpd-service-listen tcp://127.0.0.1:8002
+}
+
+cd /data
+rm -rf build
+# A failed build leaves nothing behind (France's is several GB).
+trap '[ $? = 0 ] || rm -rf /data/build' EXIT
+mkdir build
+cd build
+
+echo "downloading $URL"
+curl -fsS --retry 5 -o map.osm.pbf.md5 "$URL.md5"
+curl -fsS --retry 5 -o map.osm.pbf "$URL"
+[ "$(md5sum <map.osm.pbf | cut -d' ' -f1)" = "$(cut -d' ' -f1 map.osm.pbf.md5)" ] ||
+    { echo "the download is damaged" >&2; exit 1; }
+
+echo "building the tiles (an hour or more)"
+config /data/build >valhalla.json
+valhalla_build_tiles -c valhalla.json map.osm.pbf
+valhalla_build_extract -c valhalla.json
+rm -rf tiles map.osm.pbf map.osm.pbf.md5
+
+point() { echo "{\"lat\":${1%,*},\"lon\":${1#*,}}"; }
+request="{\"locations\":[$(point "$CHECK_FROM"),$(point "$CHECK_TO")],\"costing\":\"pedestrian\"}"
+valhalla_service valhalla.json route "$request" >check.json 2>check.log || true
+grep -q '"trip"' check.json || {
+    echo "the new map can't find a way from $CHECK_FROM to $CHECK_TO:" >&2
+    cat check.log check.json >&2
+    exit 1
+}
+
+config /data >../valhalla.json.new
+mv tiles.tar ../tiles.tar.new
+cd /data
+mv -f tiles.tar.new tiles.tar
+mv -f valhalla.json.new valhalla.json
+rm -rf build
+echo "new map in place"

@@ -1,0 +1,9 @@
+[Unit]
+Description=Valhalla takes its new map
+Documentation=https://github.com/JohanBaskovec/server/blob/main/docs/valhalla.md
+
+# Started by valhalla-map.service once the new map is in place. Apart,
+# because that one only sees Valhalla's files, without systemctl.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart valhalla.service

@@ -1,0 +1,54 @@
+[Unit]
+Description=Valhalla, routes on the OpenStreetMap map (voyage's track follows the streets)
+Documentation=https://github.com/JohanBaskovec/server/blob/main/docs/valhalla.md
+# Its files (valhalla-image) and its map (valhalla-map.service).
+ConditionPathExists=/opt/valhalla/root/usr/local/bin/valhalla_service
+ConditionPathExists=/var/lib/valhalla/tiles.tar
+After=network.target
+
+[Service]
+# Valhalla's own files, from its official image, are its whole system.
+RootDirectory=/opt/valhalla/root
+MountAPIVFS=yes
+BindReadOnlyPaths=/var/lib/valhalla:/data
+Environment=LD_LIBRARY_PATH=/usr/local/lib
+# Listens on 127.0.0.1:8002 (in /var/lib/valhalla/valhalla.json), 2 threads.
+ExecStart=/usr/local/bin/valhalla_service /data/valhalla.json 2
+Restart=always
+RestartSec=5
+# It takes its time to stop, for nothing: it has nothing to save.
+TimeoutStopSec=5
+
+# A user made for each run: it can only read the map.
+DynamicUser=yes
+UMask=0077
+# Only this machine (voyage) may ask it anything, and it can't reach out.
+IPAddressDeny=any
+IPAddressAllow=localhost
+# The map is read from disk as needed; this is for its caches.
+MemoryMax=2G
+CPUWeight=50
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

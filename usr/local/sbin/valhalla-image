@@ -1,0 +1,47 @@
+#!/bin/bash
+# Valhalla (https://github.com/valhalla/valhalla) computes routes on the
+# OpenStreetMap map: voyage asks it which streets and paths its track
+# followed. Debian has no package of it, so this takes the files of its
+# official image, at the version below, and puts them in /opt/valhalla/root.
+# valhalla.service and valhalla-map.service run them there (systemd's
+# RootDirectory=), sandboxed like the other services. No container runs:
+# podman only downloads the image.
+#
+#   valhalla-image      install the version below (again). Run as root.
+#
+# Another version: change IMAGE (by digest, never a tag), install this file and
+# run it: Valhalla restarts on it. Also rebuild the map
+# (`systemctl start valhalla-map`) if the release notes say the tiles changed.
+set -euo pipefail
+umask 022
+
+# Valhalla 3.9.3, the version voyage_voyage is tested with
+# (backend/tests/valhalla.sh there): change both together.
+IMAGE=ghcr.io/valhalla/valhalla@sha256:7fde004ee14a6bcb56f0b0fb15ddf630830436af553528f8bf4206cc4ffb281d
+DEST=/opt/valhalla
+
+fail() { echo "valhalla-image: $*" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || fail "must run as root"
+command -v podman >/dev/null || fail "needs podman: apt install podman"
+
+echo "downloading $IMAGE"
+podman pull --quiet "$IMAGE" >/dev/null
+cid=$(podman create "$IMAGE")
+cleanup() {
+    podman rm --force "$cid" >/dev/null || true
+    podman rmi "$IMAGE" >/dev/null || true # the files are in $DEST now
+    rm -rf "$DEST/root.new" "$DEST/root.old"
+}
+trap cleanup EXIT
+
+install -d -m 755 "$DEST"
+rm -rf "$DEST/root.new" "$DEST/root.old"
+install -d -m 755 "$DEST/root.new"
+podman export "$cid" | tar -x -C "$DEST/root.new" --numeric-owner
+[ -x "$DEST/root.new/usr/local/bin/valhalla_service" ] || fail "no valhalla_service in the image"
+
+if [ -d "$DEST/root" ]; then mv "$DEST/root" "$DEST/root.old"; fi
+mv "$DEST/root.new" "$DEST/root"
+echo "$IMAGE" >"$DEST/image"
+echo "installed in $DEST/root ($(chroot "$DEST/root" /usr/bin/env LD_LIBRARY_PATH=/usr/local/lib valhalla_service --version 2>&1 | head -1))"
+systemctl try-restart valhalla.service # if it runs

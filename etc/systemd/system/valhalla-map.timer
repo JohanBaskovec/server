@@ -1,0 +1,11 @@
+[Unit]
+Description=Valhalla's map of France, updated each month
+
+[Timer]
+# The 3rd of each month, after the nightly backups.
+OnCalendar=*-*-03 04:15
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

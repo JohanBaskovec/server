@@ -49,6 +49,7 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `dev@todo`, `dev@calendar`, `dev@notes` | the dev copies of the apps | `webapps-dev` | 3100–3102 |
 | `dev@site` | the dev copy of the site | `website-dev` | 3103 |
 | `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)), settings in `etc/voyage/voyage.env`; its accounts and zones with `voyage-admin` | `voyage` | 8471 |
+| `valhalla` | routes on the OpenStreetMap map, for voyage's track ([docs/valhalla.md](docs/valhalla.md)) | dynamic | 8002 |
 | (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
@@ -83,6 +84,7 @@ All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 - [docs/dev.md](docs/dev.md): the dev sites, updated from the `dev` branches by `dev-update`.
 - [docs/live.md](docs/live.md): going live with `deploy-live`.
 - [docs/backup.md](docs/backup.md): the nightly backups of the databases, and restoring one.
+- [docs/valhalla.md](docs/valhalla.md): Valhalla and its map of France, for voyage's track.
 
 ## Made once
 
