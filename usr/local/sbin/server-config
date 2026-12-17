@@ -1,0 +1,180 @@
+#!/bin/bash
+# This server's configuration compared with the server repository on GitHub,
+# and installed from it, one file at a time, only when asked. Run as root.
+#
+#   server-config [check] [--ref REF]     what differs, what's missing, what's only here
+#   server-config diff FILE... [--ref REF]
+#   server-config install FILE... [--ref REF]
+#
+# FILE: as installed, e.g. /etc/nginx/sites-available/organizer.johanbaskovec.fr
+# (the same path in the repository, without the first /). REF: a branch or a
+# commit, by default main.
+#
+# Nothing is installed by itself: GitHub can't change this server. `install`
+# shows each change and asks first, keeps the old file in
+# /var/backups/server-config/, and then checks nginx (and puts the old files
+# back if it refuses) or reloads systemd. It says which services to restart.
+#
+# For tests: ROOT=dir (instead of /, then nothing is reloaded), SOURCE=dir (a
+# checkout, instead of downloading), YES=1 (no questions).
+set -euo pipefail
+
+REPO=JohanBaskovec/server
+ROOT=${ROOT:-/}
+ROOT=${ROOT%/}
+BACKUPS=$ROOT/var/backups/server-config
+
+fail() { echo "server-config: $*" >&2; exit 2; }
+[ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || fail "must run as root"
+
+command=check ref=main files=()
+case "${1:-}" in check | diff | install) command=$1; shift ;; esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --ref) ref=${2:?--ref needs a branch or a commit}; shift 2 ;;
+    -*) fail "unknown option $1" ;;
+    *) files+=("/${1#/}"); shift ;;
+    esac
+done
+[ "$command" = check ] || [ ${#files[@]} -gt 0 ] || fail "which files? e.g. server-config $command /etc/systemd/system/site.service"
+
+# The repository, at one commit.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+src=$tmp/repo
+if [ -n "${SOURCE:-}" ]; then
+    src=$SOURCE commit="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null || echo local)"
+else
+    [[ $ref =~ ^[A-Za-z0-9._/-]+$ ]] || fail "strange ref: $ref"
+    commit=$(curl -fsSL -m 20 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$ref") ||
+        fail "can't reach GitHub, or no $ref in $REPO"
+    [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's answer isn't a commit: $commit"
+    mkdir "$src"
+    curl -fsSL -m 60 "https://codeload.github.com/$REPO/tar.gz/$commit" | tar -xz -C "$src" --strip-components=1 ||
+        fail "download failed"
+    commit=${commit:0:7}
+fi
+echo "server repository: $ref, $commit"
+
+# What the repository has: everything under etc/ and usr/.
+mapfile -t tracked < <(cd "$src" && find etc usr -type f | sort)
+known() { [ -f "$src/${1#/}" ]; }
+wanted_mode() { [ -x "$src/${1#/}" ] && echo 755 || echo 644; }
+mode_of() { stat -c %a "$1"; }
+
+show_diff() { # /path
+    local here=$ROOT$1 there=$src/${1#/}
+    if [ ! -e "$here" ]; then
+        echo "--- $1: not on this server; the repository's:"
+        sed 's/^/+/' "$there"
+    else
+        diff -u --label "$1 (this server)" --label "$1 (repository $commit)" "$here" "$there" || true
+        [ "$(mode_of "$here")" = "$(wanted_mode "$1")" ] || echo "    mode: $(mode_of "$here") here, $(wanted_mode "$1") in the repository"
+    fi
+}
+
+check() {
+    local f path differ=0 missing=0 same=0 extra=0 dir name
+    for f in "${tracked[@]}"; do
+        path=/$f
+        if [ ! -e "$ROOT$path" ]; then
+            echo "missing   $path"; missing=$((missing + 1))
+        elif ! cmp -s "$ROOT$path" "$src/$f" || [ "$(mode_of "$ROOT$path")" != "$(wanted_mode "$path")" ]; then
+            echo "differs   $path"; differ=$((differ + 1))
+        else
+            same=$((same + 1))
+        fi
+    done
+    # In the folders the repository has, files it doesn't know: secrets (fine),
+    # or old files.
+    for dir in /etc/nginx/sites-available /etc/nginx/snippets /etc/nginx/conf.d /etc/dev; do
+        [ -d "$ROOT$dir" ] || continue
+        for name in "$ROOT$dir"/*; do
+            [ -f "$name" ] || continue
+            known "${name#"$ROOT"}" || { echo "only here ${name#"$ROOT"}"; extra=$((extra + 1)); }
+        done
+    done
+    # Sites: enabled or not.
+    if [ -d "$ROOT/etc/nginx/sites-enabled" ]; then
+        for name in "$src"/etc/nginx/sites-available/*; do
+            [ -e "$ROOT/etc/nginx/sites-enabled/${name##*/}" ] || echo "(not enabled: ${name##*/})"
+        done
+        for name in "$ROOT"/etc/nginx/sites-enabled/*; do
+            [ -e "$name" ] || [ -L "$name" ] || continue
+            known "/etc/nginx/sites-available/${name##*/}" || echo "(enabled, not in the repository: ${name##*/})"
+        done
+    fi
+    echo "$same the same, $differ different, $missing missing, $extra only on this server"
+    if [ $((differ + missing)) -gt 0 ]; then
+        echo "See a difference: server-config diff FILE    Install: server-config install FILE"
+        return 1
+    fi
+}
+
+install_files() {
+    local path backup nginx=no systemd=no answer name note
+    local -a done=() restart=() notes=()
+    backup=$BACKUPS/$(date +%F-%H%M%S)
+    for path in "${files[@]}"; do
+        known "$path" || fail "$path isn't in the repository"
+        if [ -e "$ROOT$path" ] && cmp -s "$ROOT$path" "$src/${path#/}" && [ "$(mode_of "$ROOT$path")" = "$(wanted_mode "$path")" ]; then
+            echo "$path: already the same"; continue
+        fi
+        show_diff "$path"
+        if [ -z "${YES:-}" ]; then
+            read -r -p "Install $path? [y/N] " answer </dev/tty
+            [[ $answer == [yYoO]* ]] || { echo "skipped"; continue; }
+        fi
+        if [ -e "$ROOT$path" ]; then
+            install -d -m 700 "$BACKUPS" "$backup"
+            install -D -p -m 600 "$ROOT$path" "$backup$path"
+        fi
+        install -D -m "$(wanted_mode "$path")" "$src/${path#/}" "$ROOT$path.new" && mv "$ROOT$path.new" "$ROOT$path"
+        [ "$ROOT" ] || chown root:root "$path"
+        done+=("$path")
+        echo "installed $path"
+        case "$path" in
+        /etc/nginx/sites-available/*)
+            nginx=yes
+            [ -e "$ROOT/etc/nginx/sites-enabled/${path##*/}" ] ||
+                notes+=("not enabled yet: ln -s ../sites-available/${path##*/} /etc/nginx/sites-enabled/ && nginx -t && systemctl reload nginx") ;;
+        /etc/nginx/*) nginx=yes ;;
+        /etc/systemd/system/*.d/*) systemd=yes; name=${path%/*}; name=${name##*/}; restart+=("${name%.d}") ;;
+        /etc/systemd/system/*) systemd=yes; restart+=("${path##*/}") ;;
+        /etc/dev/*.env) name=${path##*/}; restart+=("dev@${name%.env}") ;;
+        /etc/ntfy/*) restart+=(ntfy) ;;
+        esac
+    done
+    [ ${#done[@]} -gt 0 ] || { echo "Nothing installed."; return 0; }
+    [ -d "$backup" ] && echo "The old files: $backup"
+    if [ -n "$ROOT" ]; then
+        echo "(test: nothing reloaded)"
+    else
+        if [ $systemd = yes ]; then systemctl daemon-reload && echo "systemd reloaded"; fi
+        if [ $nginx = yes ]; then
+            if nginx -t; then
+                systemctl reload nginx && echo "nginx reloaded"
+            else
+                echo "nginx refuses the new configuration: the old files go back." >&2
+                for path in "${done[@]}"; do
+                    case "$path" in /etc/nginx/*)
+                        if [ -e "$backup$path" ]; then install -m 644 "$backup$path" "$path"; else rm -f "$path"; fi ;;
+                    esac
+                done
+                nginx -t && echo "nginx: back to the previous configuration (not reloaded)"
+                exit 1
+            fi
+        fi
+    fi
+    if [ ${#restart[@]} -gt 0 ]; then
+        echo "To use the new files, restart: systemctl restart $(printf '%s\n' "${restart[@]}" | sort -u | tr '\n' ' ')"
+    fi
+    for note in "${notes[@]}"; do echo "$note"; done
+    return 0
+}
+
+case $command in
+check) check ;;
+diff) for path in "${files[@]}"; do known "$path" || fail "$path isn't in the repository"; show_diff "$path"; done ;;
+install) install_files ;;
+esac

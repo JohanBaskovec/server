@@ -1,0 +1,94 @@
+# The server
+
+The configuration of the VPS that runs johanbaskovec.fr, the Organizer apps
+(https://organizer.johanbaskovec.fr) and their dev copies. Each file is where it
+goes on the server: `etc/nginx/sites-available/organizer.johanbaskovec.fr` is
+`/etc/nginx/sites-available/organizer.johanbaskovec.fr`.
+
+The programs come from their own repositories, built and tested by GitHub:
+[cloud](https://github.com/JohanBaskovec/cloud) (the apps' servers and the
+Android app) and
+[personal_website_terminal](https://github.com/JohanBaskovec/personal_website_terminal)
+(johanbaskovec.fr). This repository has only what's around them.
+
+No secret is here, nor anything that must stay private: the repository is
+public, so that the server can read it without a GitHub key.
+
+## Changing the configuration
+
+The server never takes anything from here by itself: whoever can push here
+mustn't be able to change the server. A change is made here first, then
+installed on the server, by hand, as root:
+
+    server-config                 # what differs between the server and main
+    server-config diff FILE       # the difference, for one file
+    server-config install FILE    # shows it, asks, installs, checks nginx or reloads systemd
+
+`install` keeps the old file in `/var/backups/server-config/`; if nginx refuses
+the new configuration, it puts the old files back by itself. It says which
+services to restart, and how to enable a new site. `--ref BRANCH` compares with
+another branch, to try a change before it's on `main`.
+
+`server-config check` also lists the files of `/etc/nginx/` and `/etc/dev/` that
+aren't here (secrets, or old files to remove) and the sites that aren't enabled.
+
+Installed once (read it first: it runs as root):
+
+    curl -fsSL https://raw.githubusercontent.com/JohanBaskovec/server/main/usr/local/sbin/server-config -o /usr/local/sbin/server-config
+    chmod 755 /usr/local/sbin/server-config
+
+Then it updates itself like any file: `server-config install /usr/local/sbin/server-config`.
+
+## What runs
+
+| Service | What | User | Port |
+|---------|------|------|------|
+| `todo`, `calendar`, `notes` | the Organizer apps' servers (cloud) | `webapps` | 3000–3002 |
+| `site` | johanbaskovec.fr (personal_website_terminal) | `website` | 3003 |
+| `ntfy` | push notifications to the owner's phone | `_ntfy` | 3004 |
+| `dev@todo`, `dev@calendar`, `dev@notes` | the dev copies of the apps | `webapps-dev` | 3100–3102 |
+| `dev@site` | the dev copy of the site | `website-dev` | 3103 |
+
+All behind nginx (`etc/nginx/`), itself behind Cloudflare.
+
+- **Users:** the apps share one accounts database, so they run as one user.
+  The site, with its public contact form, has its own: it can't read the apps'
+  data. Same for the dev copies, which can't read the live data either.
+- **nginx:** one file per site in `sites-available/` (enabled by symlinks in
+  `sites-enabled/`), Cloudflare real-IP and login rate limiting in `conf.d/`.
+- **TLS:** Cloudflare Origin Certificate in `/etc/ssl/cloudflare/` (not here).
+  Cloudflare SSL mode must be "Full (strict)".
+- **Firewall (ufw):** SSH from anywhere (rate limited); ports 80/443 only from
+  Cloudflare's IP ranges (cloudflare.com/ips-v4, /ips-v6).
+- **Secrets**, not here: `/etc/credstore/` (the site's mailbox password, ntfy's
+  token, root only), `/etc/nginx/dev.htpasswd` and `/etc/nginx/dev-gate.conf`
+  (the dev sites' password).
+- **ntfy** (Debian package), `etc/ntfy/server.yml` and
+  `etc/systemd/system/ntfy.service.d/`: behind nginx at ntfy.johanbaskovec.fr.
+  Everything is denied by default; users are managed with
+  `runuser -u _ntfy -- ntfy user|access|token --config /etc/ntfy/server.yml`:
+  `johan` (phone app) may only read the `alerts` topic, `server` may only write
+  it, with a token in `/etc/credstore/ntfy-alert-token` (root only).
+- **The contact form's alert** (`contact-mail-alert`): a push notification when
+  messages from johanbaskovec.fr haven't been e-mailed for an hour.
+
+## More
+
+- [docs/dev.md](docs/dev.md): the dev sites, updated from the `dev` branches by `dev-update`.
+- [docs/live.md](docs/live.md): going live with `deploy-live`.
+- [docs/backup.md](docs/backup.md): the nightly backups of the databases, and restoring one.
+
+## Made once
+
+The site's own users, if they don't exist yet:
+
+    useradd --system --no-create-home --shell /usr/sbin/nologin website
+    useradd --system --no-create-home --shell /usr/sbin/nologin website-dev
+
+Before installing `site.service` and `contact-mail-alert.service` with these
+users, give them their data (the services stopped):
+
+    systemctl stop site contact-mail-alert.timer dev@site
+    chown -R website:website /var/lib/site /var/lib/contact-mail-alert
+    chown -R website-dev:website-dev /var/lib/dev/site
+    install -d -o website -g website -m 700 /var/backups/site
