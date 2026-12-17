@@ -86,12 +86,15 @@ check() {
         fi
     done
     # In the folders the repository has, files it doesn't know: secrets (fine),
-    # or old files.
+    # old files, or files to add here. Not the Debian packages' own.
     for dir in /etc/nginx/sites-available /etc/nginx/snippets /etc/nginx/conf.d /etc/dev; do
         [ -d "$ROOT$dir" ] || continue
         for name in "$ROOT$dir"/*; do
             [ -f "$name" ] || continue
-            known "${name#"$ROOT"}" || { echo "only here ${name#"$ROOT"}"; extra=$((extra + 1)); }
+            known "${name#"$ROOT"}" && continue
+            # Debian's own (nginx's default site, its snippets): not ours to keep here.
+            [ -z "$ROOT" ] && dpkg -S "$name" >/dev/null 2>&1 && continue
+            echo "only here ${name#"$ROOT"}"; extra=$((extra + 1))
         done
     done
     # Sites: enabled or not.
