@@ -48,6 +48,8 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `ntfy` | push notifications to the owner's phone | `_ntfy` | 3004 |
 | `dev@todo`, `dev@calendar`, `dev@notes` | the dev copies of the apps | `webapps-dev` | 3100–3102 |
 | `dev@site` | the dev copy of the site | `website-dev` | 3103 |
+| `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)); set up by its `deploy/setup-vps.sh` | `voyage` | 8471 |
+| (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 

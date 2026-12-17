@@ -1,0 +1,22 @@
+# Crypto, step by step: only static files, no accounts, no server program.
+# Files: make web, then copy build/web/* to /var/www/crypto-steps/
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name crypto.johanbaskovec.fr;
+    include snippets/tls-johanbaskovec.fr.conf;
+
+    root /var/www/crypto-steps;
+    index index.html;
+
+    gzip on;
+    gzip_types application/wasm text/javascript application/javascript text/css image/svg+xml;
+
+    # no-cache: keep a copy, but ask if it changed. So a new version shows at once.
+    add_header Cache-Control "no-cache" always;
+    # 'wasm-unsafe-eval' is what allows WebAssembly; plain eval stays forbidden.
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+}
