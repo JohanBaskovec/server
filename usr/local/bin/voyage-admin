@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs a command of the voyage server with its settings, as its user, e.g.:
+#   sudo voyage-admin user add johan --display-name Johan
+#   sudo voyage-admin zone list
+#   sudo voyage-admin backup
+set -eu
+[ "$(id -u)" = 0 ] || { echo "Use: sudo voyage-admin $*" >&2; exit 1; }
+set -a
+. /etc/voyage/voyage.env
+set +a
+exec runuser -u voyage -- /usr/local/bin/voyage "$@"

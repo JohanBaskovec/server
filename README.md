@@ -48,14 +48,18 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `ntfy` | push notifications to the owner's phone | `_ntfy` | 3004 |
 | `dev@todo`, `dev@calendar`, `dev@notes` | the dev copies of the apps | `webapps-dev` | 3100–3102 |
 | `dev@site` | the dev copy of the site | `website-dev` | 3103 |
-| `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)); set up by its `deploy/setup-vps.sh` | `voyage` | 8471 |
+| `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)), settings in `etc/voyage/voyage.env`; its accounts and zones with `voyage-admin` | `voyage` | 8471 |
 | (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 
 - **Users:** the apps share one accounts database, so they run as one user.
   The site, with its public contact form, has its own: it can't read the apps'
-  data. Same for the dev copies, which can't read the live data either.
+  data. Same for voyage, and for the dev copies, which can't read the live data
+  either.
+- **Programs:** all built by GitHub from the `dev` branches, fetched by the
+  server (`dev-update`) and put live by hand (`deploy-live`). GitHub has no
+  access to the server.
 - **nginx:** one file per site in `sites-available/` (enabled by symlinks in
   `sites-enabled/`), Cloudflare real-IP and login rate limiting in `conf.d/`.
 - **TLS:** Cloudflare Origin Certificate in `/etc/ssl/cloudflare/` (not here).
@@ -94,3 +98,13 @@ users, give them their data (the services stopped):
     chown -R website:website /var/lib/site /var/lib/contact-mail-alert
     chown -R website-dev:website-dev /var/lib/dev/site
     install -d -o website -g website -m 700 /var/backups/site
+
+Voyage used to be deployed by GitHub over SSH, as a user `voyage-deploy`
+allowed to run a script as root. `deploy-live voyage` replaces it: once the
+new `voyage.service` is installed and `deploy-live voyage` has worked once,
+remove the old way:
+
+    userdel -r voyage-deploy
+    rm /etc/sudoers.d/voyage-deploy /usr/local/sbin/voyage-deploy /usr/local/bin/voyage.prev
+
+The user `voyage` and `/var/lib/voyage` stay: they're its data.

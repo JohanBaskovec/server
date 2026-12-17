@@ -5,7 +5,8 @@ database to `/var/backups/apps/YYYY-MM-DD/<app>.db.gz` and keeps 14 days.
 `backup-site.timer` does the same for the website, as its own user `website`,
 in `/var/backups/site/` (the same script, with `APPS=site`). The
 copies are checked (`PRAGMA integrity_check`) before being kept. Contabo's daily
-server backup includes these folders too.
+server backup includes these folders too. Voyage makes its own nightly copy of
+its database, in `/var/lib/voyage/backups/` (settings `VOYAGE_BACKUP_*`).
 
 Install:
 

@@ -2,6 +2,7 @@
 
     deploy-live cloud        # todo, calendar and notes
     deploy-live site         # johanbaskovec.fr
+    deploy-live voyage       # voyage.johanbaskovec.fr
     deploy-live try cloud    # only a trial of the newest dev build; changes nothing
 
 Only run by hand, as root, when the change should really go live. First merge
@@ -17,12 +18,14 @@ The server needs no GitHub access at all: it only reads public things (the
 Nothing is built on the server: `dev-update` keeps the last 10 builds that
 passed GitHub's tests and were installed on the dev sites
 (`/opt/dev/builds/<repository>/<commit>/`), and `deploy-live` takes the one of
-`main`. If it isn't there, it says so and stops.
+`main`. If it isn't there, it says so and stops. Voyage has no dev site:
+`dev-update` only checks and keeps its builds, and the trial below is the
+first time it runs on the server.
 
 ## What it does
 
 0. **Origin:** GitHub publishes a signed proof for each program it builds
-   (`dev.yml`, "attest-build-provenance"). `deploy-live cloud` asks GitHub for
+   (`dev.yml`, "attest-build-provenance"). `deploy-live cloud` (and `voyage`) asks GitHub for
    the proof of each program, by its sha256, and stops if it wasn't built by
    `dev.yml` from this very commit: a program changed on this server since it
    was downloaded has none. This trusts GitHub's answer over HTTPS; it doesn't
@@ -32,9 +35,10 @@ passed GitHub's tests and were installed on the dev sites
    `personal_website_terminal` doesn't publish proofs yet, so `site` isn't
    checked.
 1. **Trial:** each new program starts on a copy of the live data, without a
-   network, so it can't send the e-mails in it. If one doesn't
+   network, so it can't send the e-mails in it. For voyage, a copy of its
+   database: a new version doesn't change its photos and videos. If one doesn't
    answer, it stops there: nothing was changed. The copy is deleted.
-2. **Backup:** it stops the apps and saves the databases and the old programs in
+2. **Backup:** it stops the apps and saves the databases (not voyage's photos) and the old programs in
    `/var/backups/live/<repository>/<date>/` (root only, the last 5).
 3. **New programs**, and the apps start again. They are away for a few seconds;
    the Android app keeps working offline in the meantime and syncs after.

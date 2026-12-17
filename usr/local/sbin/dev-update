@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs the newest dev build of each project, if there is one. GitHub
+# Installs the newest dev build of each project, if there is one (voyage has
+# no dev copy: its builds are only checked and kept, for deploy-live). GitHub
 # Actions publishes a build once the tests pass on the dev branch
 # (.github/workflows/dev.yml) as the release "dev-build":
 #   version.txt     "<commit> <SHA-256 of build.tar.gz>", uploaded last
@@ -58,7 +59,13 @@ keep_build() { # repository commit programs...
     (cd "$dir" && ls -1t | tail -n +11 | xargs -r rm -rf)
 }
 
-update() { # repository, apps...
+# Repositories whose dev.yml publishes GitHub's proofs: their programs are
+# only installed with one.
+PROVEN="cloud voyage_voyage"
+
+update() { # [--keep-only] repository apps...
+    local run=yes
+    [ "$1" != --keep-only ] || { run=no; shift; }
     local repo=$1 url version commit sum app port
     shift
     url=https://github.com/JohanBaskovec/$repo/releases/download/dev-build
@@ -79,11 +86,17 @@ update() { # repository, apps...
     for app in "$@"; do
         [ -f "$tmp/new/$app" ] && [ ! -L "$tmp/new/$app" ] || { echo "$repo: $app isn't a program"; return 1; }
         # Tried again at the next check: GitHub may just not answer now.
-        if [ "$repo" = cloud ]; then
+        if [[ " $PROVEN " == *" $repo "* ]]; then
             built_by_github "$tmp/new/$app" "$repo" "$commit" ||
                 { echo "$repo: GitHub has no proof that it built $app from ${commit:0:7} (or can't be reached): not installed"; return 1; }
         fi
     done
+    if [ $run = no ]; then
+        keep_build "$repo" "$commit" "$@" || { echo "$repo: can't keep the build for deploy-live"; return 1; }
+        echo "$version" >"$VERSIONS/$repo"
+        echo "$repo: kept ${commit:0:7}, for deploy-live"
+        return 0
+    fi
     keep_build "$repo" "$commit" "$@" || { echo "$repo: can't keep the build for deploy-live"; status=1; }
     for app in "$@"; do
         install -m 755 -o root -g root "$tmp/new/$app" "$BIN/$app.new" && mv "$BIN/$app.new" "$BIN/$app" ||
@@ -102,4 +115,5 @@ update() { # repository, apps...
 
 update cloud todo calendar notes || status=1
 update personal_website_terminal site || status=1
+update --keep-only voyage_voyage voyage || status=1
 exit $status

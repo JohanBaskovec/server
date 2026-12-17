@@ -26,6 +26,9 @@ The Android app comes along: see below.
 
 It keeps the last 10 builds in `/opt/dev/builds/`, for going live.
 
+voyage_voyage has no dev site: its builds are checked the same way and only
+kept, for `deploy-live voyage`.
+
 Going live is separate and manual: merge `dev` into `main`, then run `deploy-live`
 on the server, see [live.md](live.md).
 

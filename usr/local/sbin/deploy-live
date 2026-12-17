@@ -3,6 +3,7 @@
 # that already ran on the dev sites (kept by dev-update). Only run by hand:
 #   deploy-live cloud        todo, calendar and notes
 #   deploy-live site         johanbaskovec.fr
+#   deploy-live voyage       voyage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
 #   deploy-live try cloud    only the trial below, with the newest dev build
 # First a trial: the new programs start on a copy of the live data. Then the
 # apps stop for a few seconds, for a backup and the new programs. If one doesn't
@@ -19,7 +20,8 @@ trying=no
 case ${1:-} in
 cloud) repo=cloud units=(todo calendar notes) ;;
 site) repo=personal_website_terminal units=(site) ;;
-*) echo "usage: deploy-live [try] cloud|site" >&2; exit 2 ;;
+voyage) repo=voyage_voyage units=(voyage) ;;
+*) echo "usage: deploy-live [try] cloud|site|voyage" >&2; exit 2 ;;
 esac
 say() { echo "== $*"; }
 fail() { echo "deploy-live: $*" >&2; exit 1; }
@@ -28,22 +30,35 @@ exec 9>/run/lock/deploy-live
 flock -n 9 || fail "already running"
 
 # Where everything is, from the services themselves.
-declare -A program bind user dbs
+declare -A program args bind user dbs
 alldbs=()
-setting() { # unit NAME
-    local pair
-    for pair in $(systemctl show -p Environment --value "$1"); do
-        [ "${pair%%=*}" != "$2" ] || { echo "${pair#*=}"; return; }
+settings() { # unit: its environment, a NAME=value a line, the last one wins
+    local pair file
+    # shellcheck disable=SC2046
+    for pair in $(systemctl show -p Environment --value "$1"); do echo "$pair"; done
+    # Its EnvironmentFile= (voyage's), which wins over Environment=, as in systemd.
+    systemctl show -p EnvironmentFiles --value "$1" | while read -r file _; do
+        file=${file#-}
+        [ -f "$file" ] || continue
+        sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/\1=\2/p' "$file" |
+            sed 's/^\([^=]*\)="\(.*\)"$/\1=\2/; s/^\([^=]*\)='"'"'\(.*\)'"'"'$/\1=\2/'
     done
 }
+setting() { # unit NAME
+    settings "$1" | sed -n "s/^$2=//p" | tail -n 1
+}
 for unit in "${units[@]}"; do
-    program[$unit]=$(systemctl show -p ExecStart --value "$unit" | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+    execstart=$(systemctl show -p ExecStart --value "$unit")
+    program[$unit]=$(sed -n 's/.*path=\([^ ;]*\).*/\1/p' <<<"$execstart")
+    args[$unit]=$(sed -n 's/.*argv\[\]=[^ ;]* *\([^;]*\) ;.*/\1/p' <<<"$execstart") # "serve" for voyage
     bind[$unit]=$(setting "$unit" BIND)
+    [ -n "${bind[$unit]}" ] || bind[$unit]=$(setting "$unit" VOYAGE_BIND)
     user[$unit]=$(systemctl show -p User --value "$unit")
-    for name in DATABASE_URL ACCOUNTS_DATABASE_URL; do
+    for name in DATABASE_URL ACCOUNTS_DATABASE_URL VOYAGE_DATA_DIR; do
         db=$(setting "$unit" $name)
         db=${db#sqlite://}
         [ -n "$db" ] || continue
+        [ $name != VOYAGE_DATA_DIR ] || db=$db/voyage.sqlite # its photos aren't touched by a new version
         [ -f "$db" ] || fail "$unit: no database $db"
         dbs[$unit]+="$name=$db "
         [[ " ${alldbs[*]} " == *" $db "* ]] || alldbs+=("$db")
@@ -164,7 +179,7 @@ for attestation in json.loads(sys.stdin.read()).get("attestations", []):
 sys.exit(1)' "$repo" "$commit" "$digest" <<<"$answer"
 }
 case $repo in
-cloud)
+cloud | voyage_voyage)
     command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
     for unit in "${units[@]}"; do
         built_by_github "$build/${program[$unit]##*/}" ||
@@ -186,17 +201,24 @@ for db in "${alldbs[@]}"; do copy_db "$db" "$trial/${db##*/}"; done
 chown -R "${user[${units[0]}]}:" "$trial"
 for unit in "${units[@]}"; do
     environment=()
-    for pair in $(systemctl show -p Environment --value "$unit"); do environment+=("--setenv=$pair"); done
-    for pair in ${dbs[$unit]}; do environment+=("--setenv=${pair%%=*}=sqlite://$trial/${pair##*/}"); done
+    while IFS= read -r pair; do environment+=("--setenv=$pair"); done < <(settings "$unit")
+    for pair in ${dbs[$unit]}; do
+        case ${pair%%=*} in
+        VOYAGE_DATA_DIR) environment+=("--setenv=VOYAGE_DATA_DIR=$trial") ;; # the copy is $trial/voyage.sqlite
+        *) environment+=("--setenv=${pair%%=*}=sqlite://$trial/${pair##*/}") ;;
+        esac
+    done
     # shellcheck disable=SC2016
     systemd-run --quiet --wait --pipe --collect --expand-environment=no "${environment[@]}" \
         -p User="${user[$unit]}" -p PrivateNetwork=yes -p ProtectSystem=strict -p ReadWritePaths="$trial" -p ProtectHome=yes \
         -p NoNewPrivileges=yes -p PrivateDevices=yes -p UMask=0077 -p MemoryMax=1G -p RuntimeMaxSec=120 \
         bash -c "$(declare -f answers)"'
-            "$1" & pid=$!
-            answers "$2" "$3" && kill -0 $pid; status=$?
+            program=$1 address=$2 accounts=$3
+            shift 3
+            "$program" "$@" & pid=$!
+            answers "$address" "$accounts" && kill -0 $pid; status=$?
             kill $pid 2>/dev/null; wait; exit $status' \
-        trial "$build/${program[$unit]##*/}" "${bind[$unit]}" "$(has_accounts "$unit")" >"$trial.log" 2>&1 ||
+        trial "$build/${program[$unit]##*/}" "${bind[$unit]}" "$(has_accounts "$unit")" ${args[$unit]} >"$trial.log" 2>&1 ||
         { tail -n 30 "$trial.log"; rm -f "$trial.log"; fail "$unit doesn't work on a copy of the live data. Nothing was changed."; }
     rm -f "$trial.log"
     echo "$unit: ok"

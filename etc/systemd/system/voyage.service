@@ -1,0 +1,41 @@
+[Unit]
+Description=Voyage Voyage (travel log, https://github.com/JohanBaskovec/voyage_voyage)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Put there by deploy-live voyage, from GitHub's builds of the dev branch.
+ExecStart=/usr/local/bin/voyage serve
+# Its settings (nothing secret). deploy-live reads them there too.
+EnvironmentFile=/etc/voyage/voyage.env
+Restart=always
+RestartSec=3
+
+# A user of its own: its data (the trip, photos, guests' accounts) is out of
+# the other sites' reach, and theirs out of its reach. Made by voyage's old
+# deploy/setup-vps.sh; see "Made once" in the README.
+User=voyage
+Group=voyage
+UMask=0077
+ReadWritePaths=/var/lib/voyage
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/backups
+
+# Sandboxing: the process can only write to its data directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
