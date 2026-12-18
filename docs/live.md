@@ -31,7 +31,9 @@ first time it runs on the server.
    with `gh attestation verify --bundle` (no GitHub login needed): it stops if
    the program wasn't built on GitHub-hosted runners by `dev.yml` on `dev` from
    this very commit. Builds made before this check have no proof: put a newer
-   commit live. Needs `python3` and `gh` (`apt install gh`).
+   commit live. Needs `python3` and `gh` with `attestation verify` (from
+   GitHub's official Debian repository `https://cli.github.com/packages`;
+   Debian 13's packaged `gh` 2.46 is too old).
 1. **Trial:** each new program starts on a copy of the live data, without a
    network, so it can't send the e-mails in it. For voyage, a copy of its
    database: a new version doesn't change its photos and videos. If one doesn't

@@ -29,7 +29,7 @@ status=0
 # proof and OIDC workflow identity offline with `gh attestation verify --bundle`.
 built_by_github() { # program repository commit
     local digest name answer bundle_file
-    command -v gh >/dev/null || { echo "$2: gh (GitHub CLI) is needed to verify build signatures"; return 1; }
+    gh attestation verify --help >/dev/null 2>&1 || { echo "$2: gh with 'attestation verify' is needed (from https://cli.github.com/packages)"; return 1; }
     digest=$(sha256sum "$1" | cut -d' ' -f1)
     name=${1##*/}
     answer=$(curl -fsS --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github+json' \

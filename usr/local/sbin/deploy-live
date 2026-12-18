@@ -221,7 +221,7 @@ with open(out_path, "w") as f:
         --deny-self-hosted-runners >/dev/null
 }
 command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
-command -v gh >/dev/null || fail "gh (GitHub CLI) is needed to verify GitHub's build signatures: apt install gh"
+gh attestation verify --help >/dev/null 2>&1 || fail "gh with 'attestation verify' (from https://cli.github.com/packages, Debian's 2.46 is too old) is needed"
 for unit in "${units[@]}"; do
     built_by_github "$staged/${program[$unit]##*/}" ||
         fail "${program[$unit]##*/}: GitHub has no valid signed proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
