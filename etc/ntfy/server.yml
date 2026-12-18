@@ -4,6 +4,7 @@
 base-url: "https://ntfy.johanbaskovec.fr"
 listen-http: "127.0.0.1:3004"
 behind-proxy: true
+proxy-forwarded-header: "X-Real-IP"
 
 cache-file: "/var/lib/ntfy/cache.db"
 cache-duration: "168h"   # a phone that was off for a week still gets the alerts

@@ -20,26 +20,34 @@ server {
     # What the app uses, without the dev password. "rewrite" removes the prefix and
     # leaves the rest to nginx (not "proxy_pass ...$1": that drops the "?version=" of
     # a note's deletion, and sends the address decoded, line breaks included).
-    location ~ ^/todo/api/(?:logout|sync|invitations|keys/done)$ {
+    location ~ ^/todo/api/(?:logout|sync|invitations|keys/done)\z {
+        client_max_body_size 2m;
         rewrite (?s)^/todo(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:3100;
         include snippets/dev-api.conf;
     }
-    location ~ ^/todo/api/(?:prelogin|login|register|recover/start|recover/finish|password)$ {
+    location ~ ^/todo/api/(?:prelogin|login|register|recover/start|recover/finish|password)\z {
         limit_req zone=login burst=10 nodelay;
+        error_page 429 = @too_many;
         rewrite (?s)^/todo(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:3100;
         include snippets/dev-api.conf;
     }
-    location ~ ^/calendar/api/sync$ {
+    location ~ ^/calendar/api/sync\z {
+        client_max_body_size 2m;
         rewrite (?s)^/calendar(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:3101;
         include snippets/dev-api.conf;
     }
-    location ~ ^/notes/api/notes(?:/[^/]+)?$ {
+    location ~ ^/notes/api/notes(?:/[^/]+)?\z {
         client_max_body_size 2m;
         rewrite (?s)^/notes(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:3102;
         include snippets/dev-api.conf;
+    }
+
+    location @too_many {
+        default_type application/json;
+        return 429 '{"error":"Too many attempts. Please wait a minute and try again."}';
     }
 }

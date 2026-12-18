@@ -10,6 +10,7 @@ server {
     client_max_body_size 16k;
 
     location / {
+        limit_req zone=ntfy burst=15 nodelay;
         proxy_pass http://127.0.0.1:3004;
         include snippets/proxy-app.conf;
         proxy_buffering off;

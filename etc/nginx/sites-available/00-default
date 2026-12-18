@@ -1,8 +1,15 @@
-# Port 80: redirect everything to HTTPS.
+# Port 80: redirect only our own hosts to HTTPS; drop unknown Host headers.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name johanbaskovec.fr *.johanbaskovec.fr;
+    return 301 https://$host$request_uri;
+}
+
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    return 301 https://$host$request_uri;
+    return 444;
 }
 
 # Port 443, hostname with no site configured: refuse the TLS handshake.
