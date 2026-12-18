@@ -145,7 +145,8 @@ fi
 
 # Copy the build into a private root-owned staging directory under the builds
 # lock so dev-update cannot modify or prune it between verification and install.
-workdir=$(umask 077 && mktemp -d /run/deploy-live.XXXXXX)
+# Use /var/tmp rather than /run because /run is mounted noexec on Debian.
+workdir=$(umask 077 && mktemp -d /var/tmp/deploy-live-stage.XXXXXX)
 staged=$workdir/bin
 install -d -m 755 "$staged"
 (
@@ -222,6 +223,7 @@ fi
 say "Trial of ${commit:0:7} on a copy of the live data"
 trial=$(umask 077 && mktemp -d /var/tmp/deploy-live.XXXXXX)
 trial_log=$workdir/trial.log
+install -m 600 /dev/null "$trial_log"
 for db in "${alldbs[@]}"; do copy_db "$db" "$trial/${db##*/}"; done
 chown -R "${user[${units[0]}]}:" "$trial"
 # Allow the unprivileged trial user to execute the staged binary.
@@ -251,6 +253,7 @@ for unit in "${units[@]}"; do
         { tail -n 30 "$trial_log"; fail "$unit doesn't work on a copy of the live data. Nothing was changed."; }
     echo "$unit: ok"
 done
+chmod 700 "$workdir"
 rm -rf "$trial"
 trial=''
 [ $trying = no ] || { say "It works. Nothing was changed."; exit 0; }
