@@ -12,6 +12,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3000;
         include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
     }
     location /api/ {
         return 404;
@@ -21,25 +22,30 @@ server {
         client_max_body_size 2m;
         proxy_pass http://127.0.0.1:3000/;
         include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
     }
     location /calendar/ {
         client_max_body_size 2m;
         proxy_pass http://127.0.0.1:3001/;
         include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
     }
     location /notes/ {
         client_max_body_size 2m; # big notes (the app allows ~1 MB of encrypted text)
         proxy_pass http://127.0.0.1:3002/;
         include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
     }
 
     # Login, registration, password reset and change: brute-force protection.
     location ~ ^/todo/api/(?:prelogin|login|register|recover/start|recover/finish|password)\z {
+        client_max_body_size 32k;
         limit_req zone=login burst=10 nodelay;
         error_page 429 = @too_many;
         rewrite (?s)^/todo(/.*)$ $1 break;
         proxy_pass http://127.0.0.1:3000;
         include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
     }
     # The app only does that through /todo/.
     location ~ ^/(?:calendar|notes)/api/(?:prelogin|login|register|logout|recover/|password|invitations|keys/done) {
