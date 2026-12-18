@@ -19,6 +19,9 @@ Group=voyage
 UMask=0077
 ReadWritePaths=/var/lib/voyage
 InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/backups
+# Only nginx and local Valhalla (127.0.0.1:8002) talk to/from it; it never reaches out.
+IPAddressDeny=any
+IPAddressAllow=localhost
 MemoryMax=1G
 TasksMax=200
 

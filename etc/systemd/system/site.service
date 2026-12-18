@@ -32,8 +32,8 @@ User=website
 Group=website
 # Its database (the contact messages) is readable only by it.
 UMask=0077
-# And not even visible: the apps', the dev sites', voyage, the backups.
-InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/backups
+# And not even visible: the apps', the dev sites', voyage, the backups, the alert state.
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/lib/contact-mail-alert -/var/backups
 ProtectProc=invisible
 MemoryMax=256M
 TasksMax=100
