@@ -27,7 +27,7 @@ put the copy in place with the right owner, and start it again:
     cd /var/lib/notes
     mkdir -p /root/backups && mv notes.db /root/backups/notes.db.before-restore
     rm -f notes.db-wal notes.db-shm
-    gunzip -c /var/backups/apps/2026-12-20/notes.db.gz > notes.db
+    (umask 077 && gunzip -c /var/backups/apps/2026-12-20/notes.db.gz > notes.db)
     chown webapps:webapps notes.db && chmod 600 notes.db
     systemctl start notes
 

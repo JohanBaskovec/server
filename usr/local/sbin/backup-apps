@@ -5,10 +5,15 @@
 # website for the site (APPS=site DEST=/var/backups/site). See docs/backup.md (server repository) for
 # restoring.
 set -eu
+umask 077
 
 DEST="${DEST:-/var/backups/apps}"
 KEEP_DAYS=14
 APPS="${APPS:-accounts todo calendar notes}"
+
+mkdir -p "$DEST"
+exec 9>"$DEST/.lock"
+flock -n 9 || { echo "backup already running in $DEST" >&2; exit 1; }
 
 day=$(date +%F)
 tmp="$DEST/.$day.tmp"
@@ -19,8 +24,8 @@ for app in $APPS; do
     db="/var/lib/$app/$app.db"
     [ -f "$db" ] || { echo "missing: $db" >&2; exit 1; }
     # .backup takes a consistent copy while the app keeps running.
-    sqlite3 "$db" ".backup '$tmp/$app.db'"
-    check=$(sqlite3 "$tmp/$app.db" "PRAGMA integrity_check")
+    sqlite3 -cmd ".timeout 5000" "$db" ".backup '$tmp/$app.db'"
+    check=$(sqlite3 -cmd ".timeout 5000" "$tmp/$app.db" "PRAGMA integrity_check")
     [ "$check" = ok ] || { echo "$app: integrity check failed: $check" >&2; exit 1; }
     gzip -9 "$tmp/$app.db"
 done

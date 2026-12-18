@@ -4,8 +4,23 @@
 #   sudo voyage-admin zone list
 #   sudo voyage-admin backup
 set -eu
+umask 077
 [ "$(id -u)" = 0 ] || { echo "Use: sudo voyage-admin $*" >&2; exit 1; }
-set -a
-. /etc/voyage/voyage.env
-set +a
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+    '' | '#'*) continue ;;
+    *=*)
+        key=${line%%=*}
+        val=${line#*=}
+        case "$key" in
+        '' | *[!A-Za-z0-9_]* | [0-9]*) continue ;;
+        esac
+        case "$val" in
+        \"*\") val=${val#\"}; val=${val%\"} ;;
+        \'*\') val=${val#\'}; val=${val%\'} ;;
+        esac
+        export "$key=$val"
+        ;;
+    esac
+done </etc/voyage/voyage.env
 exec runuser -u voyage -- /usr/local/bin/voyage "$@"

@@ -30,6 +30,9 @@ cid=$(podman create "$IMAGE")
 cleanup() {
     podman rm --force "$cid" >/dev/null || true
     podman rmi "$IMAGE" >/dev/null || true # the files are in $DEST now
+    if [ ! -d "$DEST/root" ] && [ -d "$DEST/root.old" ]; then
+        mv "$DEST/root.old" "$DEST/root" || true
+    fi
     rm -rf "$DEST/root.new" "$DEST/root.old"
 }
 trap cleanup EXIT
@@ -38,10 +41,12 @@ install -d -m 755 "$DEST"
 rm -rf "$DEST/root.new" "$DEST/root.old"
 install -d -m 755 "$DEST/root.new"
 podman export "$cid" | tar -x -C "$DEST/root.new" --numeric-owner
+# Never leave unpatched setuid/setgid binaries from the image on the host filesystem.
+find "$DEST/root.new" -perm /6000 -exec chmod a-s {} +
 [ -x "$DEST/root.new/usr/local/bin/valhalla_service" ] || fail "no valhalla_service in the image"
 
 if [ -d "$DEST/root" ]; then mv "$DEST/root" "$DEST/root.old"; fi
 mv "$DEST/root.new" "$DEST/root"
 echo "$IMAGE" >"$DEST/image"
-echo "installed in $DEST/root ($(chroot "$DEST/root" /usr/bin/env LD_LIBRARY_PATH=/usr/local/lib valhalla_service --version 2>&1 | head -1))"
+echo "installed in $DEST/root ($(chroot --userspec=65534:65534 "$DEST/root" /usr/bin/env LD_LIBRARY_PATH=/usr/local/lib valhalla_service --version 2>&1 | head -1))"
 systemctl try-restart valhalla.service # if it runs

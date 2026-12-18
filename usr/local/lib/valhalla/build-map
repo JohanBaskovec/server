@@ -29,8 +29,8 @@ cd build
 
 echo "downloading $URL"
 # -L: Geofabrik sends the big files from mirrors.
-curl -fsSL --retry 5 -o map.osm.pbf.md5 "$URL.md5"
-curl -fsSL --retry 5 -o map.osm.pbf "$URL"
+curl -fsSL --proto =https --proto-redir =https --retry 5 --speed-time 60 --speed-limit 10240 -o map.osm.pbf.md5 "$URL.md5"
+curl -fsSL --proto =https --proto-redir =https --retry 5 --speed-time 60 --speed-limit 10240 -o map.osm.pbf "$URL"
 if [ "$(md5sum <map.osm.pbf | cut -d' ' -f1)" != "$(cut -d' ' -f1 map.osm.pbf.md5)" ]; then
     echo "the download is damaged: $(stat -c %s map.osm.pbf) bytes, md5 file:" >&2
     head -c 300 map.osm.pbf.md5 >&2

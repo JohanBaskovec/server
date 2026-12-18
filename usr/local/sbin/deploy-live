@@ -86,19 +86,20 @@ all_answer() {
 }
 
 copy_db() { # from to
-    sqlite3 "$1" ".backup '$2'"
-    [ "$(sqlite3 "$2" 'PRAGMA integrity_check')" = ok ] || fail "$1: the copy is damaged"
+    sqlite3 -cmd ".timeout 5000" "$1" ".backup '$2'"
+    [ "$(sqlite3 -cmd ".timeout 5000" "$2" 'PRAGMA integrity_check')" = ok ] || fail "$1: the copy is damaged"
 }
 # The format of the data: which migrations ran.
-format() { for db in "${alldbs[@]}"; do sqlite3 -readonly "$db" 'SELECT version, hex(checksum) FROM _sqlx_migrations ORDER BY version'; echo; done; }
+format() { for db in "${alldbs[@]}"; do sqlite3 -cmd ".timeout 5000" -readonly "$db" 'SELECT version, hex(checksum) FROM _sqlx_migrations ORDER BY version' 2>/dev/null || true; echo; done; }
 
-trial='' changed=no backup='' backed_up=no old_format=''
+workdir='' trial='' changed=no backup='' backed_up=no old_format=''
 finish() {
     local status=$?
     trap - EXIT
     trap '' INT TERM HUP
     set +e
     [ -z "$trial" ] || rm -rf "$trial"
+    [ -z "$workdir" ] || rm -rf "$workdir"
     if [ $changed = yes ]; then
         go_back
         status=1
@@ -141,12 +142,26 @@ else
     commit=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/JohanBaskovec/$repo" refs/heads/main | cut -f1)
 fi
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "can't find the commit to use"
-build=$BUILDS/$repo/$commit
-[ -d "$build" ] || fail "no tested build of ${commit:0:7} here. Merge dev into main without a new commit (fast-forward), and wait for the dev sites to have it."
+
+# Copy the build into a private root-owned staging directory under the builds
+# lock so dev-update cannot modify or prune it between verification and install.
+workdir=$(umask 077 && mktemp -d /run/deploy-live.XXXXXX)
+staged=$workdir/bin
+install -d -m 755 "$staged"
+(
+    flock 8
+    build=$BUILDS/$repo/$commit
+    [ -d "$build" ] || fail "no tested build of ${commit:0:7} here. Merge dev into main without a new commit (fast-forward), and wait for the dev sites to have it."
+    for unit in "${units[@]}"; do
+        name=${program[$unit]##*/}
+        [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "the build has no $name"
+        install -m 755 "$build/$name" "$staged/$name"
+    done
+) 8>/run/lock/dev-builds
+
 same=yes
 for unit in "${units[@]}"; do
-    [ -f "$build/${program[$unit]##*/}" ] || fail "the build has no ${program[$unit]##*/}"
-    cmp -s "$build/${program[$unit]##*/}" "${program[$unit]}" || same=no
+    cmp -s "$staged/${program[$unit]##*/}" "${program[$unit]}" || same=no
 done
 
 # Were these very programs built by GitHub, from this commit? GitHub publishes a
@@ -154,35 +169,44 @@ done
 # program's sha256. A program changed on this server since it was downloaded
 # has none. See docs/live.md (server repository).
 built_by_github() { # program
-    local digest answer
+    local digest name answer
     digest=$(sha256sum "$1" | cut -d' ' -f1)
-    answer=$(curl -fsS -m 20 -H 'Accept: application/vnd.github+json' \
+    name=${1##*/}
+    answer=$(curl -fsS --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/JohanBaskovec/$repo/attestations/sha256:$digest") || return 1
     python3 -I -c '
-import base64, json, sys, urllib.request
-repo, commit, digest = sys.argv[1:]
+import base64, json, os, sys, urllib.parse, urllib.request
+repo, commit, digest, name = sys.argv[1:]
+repo_url = f"https://github.com/johanbaskovec/{repo}".lower()
 for attestation in json.loads(sys.stdin.read()).get("attestations", []):
     bundle = attestation.get("bundle")
     if not bundle and attestation.get("bundle_url"):
+        parsed = urllib.parse.urlparse(attestation["bundle_url"])
+        if parsed.scheme != "https" or not (parsed.hostname or "").endswith((".githubusercontent.com", "github.com")):
+            continue
         with urllib.request.urlopen(attestation["bundle_url"], timeout=20) as response:
             bundle = json.load(response)
+    if not bundle:
+        continue
     statement = json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"]))
     if statement.get("predicateType") != "https://slsa.dev/provenance/v1":
         continue
     build = statement["predicate"]["buildDefinition"]
     workflow = build["externalParameters"]["workflow"]
-    if (any(s["digest"].get("sha256") == digest for s in statement["subject"])
-            and workflow["repository"].lower() == f"https://github.com/johanbaskovec/{repo}".lower()
+    if (any(s.get("digest", {}).get("sha256") == digest and os.path.basename(s.get("name", "")) == name for s in statement.get("subject", []))
+            and workflow["repository"].lower() == repo_url
             and workflow["path"] == ".github/workflows/dev.yml" and workflow["ref"] == "refs/heads/dev"
-            and any(d.get("digest", {}).get("gitCommit") == commit for d in build["resolvedDependencies"])):
+            and any(d.get("digest", {}).get("gitCommit") == commit
+                    and d.get("uri", "").lower().startswith(f"git+{repo_url}")
+                    for d in build.get("resolvedDependencies", []))):
         sys.exit(0)
-sys.exit(1)' "$repo" "$commit" "$digest" <<<"$answer"
+sys.exit(1)' "$repo" "$commit" "$digest" "$name" <<<"$answer"
 }
 case $repo in
 cloud | voyage_voyage)
     command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
     for unit in "${units[@]}"; do
-        built_by_github "$build/${program[$unit]##*/}" ||
+        built_by_github "$staged/${program[$unit]##*/}" ||
             fail "${program[$unit]##*/}: GitHub has no proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
     done
     say "GitHub built these programs from ${commit:0:7}"
@@ -196,9 +220,12 @@ fi
 
 # No network: it must not send the e-mails that are in the copy.
 say "Trial of ${commit:0:7} on a copy of the live data"
-trial=$(mktemp -d /var/tmp/deploy-live.XXXXXX)
+trial=$(umask 077 && mktemp -d /var/tmp/deploy-live.XXXXXX)
+trial_log=$workdir/trial.log
 for db in "${alldbs[@]}"; do copy_db "$db" "$trial/${db##*/}"; done
 chown -R "${user[${units[0]}]}:" "$trial"
+# Allow the unprivileged trial user to execute the staged binary.
+chmod 711 "$workdir"
 for unit in "${units[@]}"; do
     environment=()
     while IFS= read -r pair; do environment+=("--setenv=$pair"); done < <(settings "$unit")
@@ -208,6 +235,8 @@ for unit in "${units[@]}"; do
         *) environment+=("--setenv=${pair%%=*}=sqlite://$trial/${pair##*/}") ;;
         esac
     done
+    unit_args=()
+    if [ -n "${args[$unit]}" ]; then read -r -a unit_args <<<"${args[$unit]}"; fi
     # shellcheck disable=SC2016
     systemd-run --quiet --wait --pipe --collect --expand-environment=no "${environment[@]}" \
         -p User="${user[$unit]}" -p PrivateNetwork=yes -p ProtectSystem=strict -p ReadWritePaths="$trial" -p ProtectHome=yes \
@@ -218,9 +247,8 @@ for unit in "${units[@]}"; do
             "$program" "$@" & pid=$!
             answers "$address" "$accounts" && kill -0 $pid; status=$?
             kill $pid 2>/dev/null; wait; exit $status' \
-        trial "$build/${program[$unit]##*/}" "${bind[$unit]}" "$(has_accounts "$unit")" ${args[$unit]} >"$trial.log" 2>&1 ||
-        { tail -n 30 "$trial.log"; rm -f "$trial.log"; fail "$unit doesn't work on a copy of the live data. Nothing was changed."; }
-    rm -f "$trial.log"
+        trial "$staged/${program[$unit]##*/}" "${bind[$unit]}" "$(has_accounts "$unit")" "${unit_args[@]}" >"$trial_log" 2>&1 ||
+        { tail -n 30 "$trial_log"; fail "$unit doesn't work on a copy of the live data. Nothing was changed."; }
     echo "$unit: ok"
 done
 rm -rf "$trial"
@@ -237,7 +265,7 @@ for db in "${alldbs[@]}"; do copy_db "$db" "$backup/${db##*/}"; done
 for unit in "${units[@]}"; do cp -p "${program[$unit]}" "$backup/"; done
 backed_up=yes
 for unit in "${units[@]}"; do
-    install -m 755 "$build/${program[$unit]##*/}" "${program[$unit]}.new"
+    install -m 755 "$staged/${program[$unit]##*/}" "${program[$unit]}.new"
     mv "${program[$unit]}.new" "${program[$unit]}"
 done
 systemctl start "${units[@]}"

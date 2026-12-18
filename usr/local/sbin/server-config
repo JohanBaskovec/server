@@ -45,12 +45,12 @@ src=$tmp/repo
 if [ -n "${SOURCE:-}" ]; then
     src=$SOURCE commit="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null || echo local)"
 else
-    [[ $ref =~ ^[A-Za-z0-9._/-]+$ ]] || fail "strange ref: $ref"
-    commit=$(curl -fsSL -m 20 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$ref") ||
+    [[ $ref =~ ^[A-Za-z0-9._/-]+$ ]] && [[ $ref != *..* ]] || fail "strange ref: $ref"
+    commit=$(curl -fsSL --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$ref") ||
         fail "can't reach GitHub, or no $ref in $REPO"
     [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's answer isn't a commit: $commit"
     mkdir "$src"
-    curl -fsSL -m 60 "https://codeload.github.com/$REPO/tar.gz/$commit" | tar -xz -C "$src" --strip-components=1 ||
+    curl -fsSL --proto =https --proto-redir =https -m 60 "https://codeload.github.com/$REPO/tar.gz/$commit" | tar -xz -C "$src" --strip-components=1 --no-same-owner --no-same-permissions ||
         fail "download failed"
     commit=${commit:0:7}
 fi
@@ -58,7 +58,9 @@ echo "server repository: $ref, $commit"
 
 # What the repository has: everything under etc/ and usr/.
 mapfile -t tracked < <(cd "$src" && find etc usr -type f | sort)
-known() { [ -f "$src/${1#/}" ]; }
+declare -A tracked_set=()
+for f in "${tracked[@]}"; do tracked_set["/$f"]=1; done
+known() { [ -n "${tracked_set[$1]:-}" ]; }
 wanted_mode() { [ -x "$src/${1#/}" ] && echo 755 || echo 644; }
 mode_of() { stat -c %a "$1"; }
 
@@ -117,6 +119,7 @@ check() {
 install_files() {
     local path backup nginx=no systemd=no answer name note
     local -a done=() restart=() notes=()
+    declare -A orig_mode=()
     backup=$BACKUPS/$(date +%F-%H%M%S)
     for path in "${files[@]}"; do
         known "$path" || fail "$path isn't in the repository"
@@ -129,6 +132,7 @@ install_files() {
             [[ $answer == [yYoO]* ]] || { echo "skipped"; continue; }
         fi
         if [ -e "$ROOT$path" ]; then
+            orig_mode[$path]=$(mode_of "$ROOT$path")
             install -d -m 700 "$BACKUPS" "$backup"
             install -D -p -m 600 "$ROOT$path" "$backup$path"
         fi
@@ -143,8 +147,12 @@ install_files() {
                 notes+=("not enabled yet: ln -s ../sites-available/${path##*/} /etc/nginx/sites-enabled/ && nginx -t && systemctl reload nginx") ;;
         /etc/nginx/*) nginx=yes ;;
         /etc/systemd/system/*.d/*) systemd=yes; name=${path%/*}; name=${name##*/}; restart+=("${name%.d}") ;;
+        /etc/systemd/system/dev@.service) systemd=yes; notes+=("template changed: restart running dev@* instances (e.g. systemctl restart dev@todo dev@calendar dev@notes dev@site)") ;;
+        /etc/systemd/system/backup-*.service | /etc/systemd/system/valhalla-map.service | /etc/systemd/system/valhalla-restart.service | /etc/systemd/system/dev-update.service | /etc/systemd/system/contact-mail-alert.service)
+            systemd=yes ;;
         /etc/systemd/system/*) systemd=yes; restart+=("${path##*/}") ;;
         /etc/dev/*.env) name=${path##*/}; restart+=("dev@${name%.env}") ;;
+        /etc/voyage/*) restart+=(voyage) ;;
         /etc/ntfy/*) restart+=(ntfy) ;;
         esac
     done
@@ -161,7 +169,7 @@ install_files() {
                 echo "nginx refuses the new configuration: the old files go back." >&2
                 for path in "${done[@]}"; do
                     case "$path" in /etc/nginx/*)
-                        if [ -e "$backup$path" ]; then install -m 644 "$backup$path" "$path"; else rm -f "$path"; fi ;;
+                        if [ -e "$backup$path" ]; then install -m "${orig_mode[$path]:-644}" "$backup$path" "$path"; else rm -f "$path"; fi ;;
                     esac
                 done
                 nginx -t && echo "nginx: back to the previous configuration (not reloaded)"

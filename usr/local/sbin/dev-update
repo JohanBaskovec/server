@@ -16,6 +16,8 @@ set -euo pipefail
 BIN=/opt/dev/bin
 VERSIONS=/opt/dev/versions # what is installed, by project
 BUILDS=/opt/dev/builds     # the last 10 of each project, by commit: deploy-live uses them
+exec 8>/run/lock/dev-update
+flock -n 8 || exit 0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 status=0
@@ -24,39 +26,51 @@ status=0
 # publishes a signed proof for each ("attest-build-provenance"), found by the
 # program's sha256. The same check as deploy-live's.
 built_by_github() { # program repository commit
-    local digest answer
+    local digest name answer
     digest=$(sha256sum "$1" | cut -d' ' -f1)
-    answer=$(curl -fsS -m 20 -H 'Accept: application/vnd.github+json' \
+    name=${1##*/}
+    answer=$(curl -fsS --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/JohanBaskovec/$2/attestations/sha256:$digest") || return 1
     python3 -I -c '
-import base64, json, sys, urllib.request
-repo, commit, digest = sys.argv[1:]
+import base64, json, os, sys, urllib.parse, urllib.request
+repo, commit, digest, name = sys.argv[1:]
+repo_url = f"https://github.com/johanbaskovec/{repo}".lower()
 for attestation in json.loads(sys.stdin.read()).get("attestations", []):
     bundle = attestation.get("bundle")
     if not bundle and attestation.get("bundle_url"):
+        parsed = urllib.parse.urlparse(attestation["bundle_url"])
+        if parsed.scheme != "https" or not (parsed.hostname or "").endswith((".githubusercontent.com", "github.com")):
+            continue
         with urllib.request.urlopen(attestation["bundle_url"], timeout=20) as response:
             bundle = json.load(response)
+    if not bundle:
+        continue
     statement = json.loads(base64.b64decode(bundle["dsseEnvelope"]["payload"]))
     if statement.get("predicateType") != "https://slsa.dev/provenance/v1":
         continue
     build = statement["predicate"]["buildDefinition"]
     workflow = build["externalParameters"]["workflow"]
-    if (any(s["digest"].get("sha256") == digest for s in statement["subject"])
-            and workflow["repository"].lower() == f"https://github.com/johanbaskovec/{repo}".lower()
+    if (any(s.get("digest", {}).get("sha256") == digest and os.path.basename(s.get("name", "")) == name for s in statement.get("subject", []))
+            and workflow["repository"].lower() == repo_url
             and workflow["path"] == ".github/workflows/dev.yml" and workflow["ref"] == "refs/heads/dev"
-            and any(d.get("digest", {}).get("gitCommit") == commit for d in build["resolvedDependencies"])):
+            and any(d.get("digest", {}).get("gitCommit") == commit
+                    and d.get("uri", "").lower().startswith(f"git+{repo_url}")
+                    for d in build.get("resolvedDependencies", []))):
         sys.exit(0)
-sys.exit(1)' "$2" "$3" "$digest" <<<"$answer"
+sys.exit(1)' "$2" "$3" "$digest" "$name" <<<"$answer"
 }
 
 keep_build() { # repository commit programs...
     local dir=$BUILDS/$1 commit=$2
     shift 2
-    rm -rf "$dir/.new" && mkdir -p "$dir/.new" &&
-        (cd "$tmp/new" && install -m 755 -- "$@" "$dir/.new/") &&
-        rm -rf "${dir:?}/$commit" && mv "$dir/.new" "$dir/$commit" || return 1
-    # shellcheck disable=SC2012
-    (cd "$dir" && ls -1t | tail -n +11 | xargs -r rm -rf)
+    (
+        flock 9
+        rm -rf "$dir/.new" && mkdir -p "$dir/.new" &&
+            (cd "$tmp/new" && install -m 755 -- "$@" "$dir/.new/") &&
+            rm -rf "${dir:?}/$commit" && mv "$dir/.new" "$dir/$commit" || exit 1
+        # shellcheck disable=SC2012
+        (cd "$dir" && ls -1t | tail -n +11 | xargs -r rm -rf)
+    ) 9>/run/lock/dev-builds
 }
 
 # Repositories whose dev.yml publishes GitHub's proofs: their programs are
@@ -70,7 +84,7 @@ update() { # [--keep-only] repository apps...
     shift
     url=https://github.com/JohanBaskovec/$repo/releases/download/dev-build
     local code
-    code=$(curl -sSL -m 20 --max-filesize 1000 -o "$tmp/version" -w '%{http_code}' "$url/version.txt") || { echo "$repo: can't reach GitHub"; return 1; }
+    code=$(curl -sSL --proto =https --proto-redir =https -m 20 --max-filesize 1000 -o "$tmp/version" -w '%{http_code}' "$url/version.txt") || { echo "$repo: can't reach GitHub"; return 1; }
     [ "$code" != 404 ] || return 0 # nothing published yet, or being replaced: next time
     [ "$code" = 200 ] || { echo "$repo: GitHub answered $code"; return 1; }
     version=$(cat "$tmp/version")
@@ -78,7 +92,7 @@ update() { # [--keep-only] repository apps...
     commit=${BASH_REMATCH[1]} sum=${BASH_REMATCH[2]}
     [ "$version" != "$(cat "$VERSIONS/$repo" 2>/dev/null)" ] || return 0
 
-    curl -fsSL -m 120 --max-filesize 100000000 "$url/build.tar.gz" -o "$tmp/build.tar.gz" || { echo "$repo: download failed"; return 1; }
+    curl -fsSL --proto =https --proto-redir =https -m 120 --max-filesize 100000000 "$url/build.tar.gz" -o "$tmp/build.tar.gz" || { echo "$repo: download failed"; return 1; }
     # A newer build being uploaded right now doesn't match yet: next time.
     echo "$sum  $tmp/build.tar.gz" | sha256sum -c --status || { echo "$repo: checksum doesn't match (yet)"; return 0; }
     rm -rf "$tmp/new" && mkdir "$tmp/new"
