@@ -166,24 +166,29 @@ for unit in "${units[@]}"; do
 done
 
 # Were these very programs built by GitHub, from this commit? GitHub publishes a
-# signed proof for each (dev.yml, "attest-build-provenance"), found by the
-# program's sha256. A program changed on this server since it was downloaded
-# has none. See docs/live.md (server repository).
+# signed Sigstore proof for each (dev.yml, "attest-build-provenance"), found by
+# the program's sha256. We fetch the bundle(s) publicly, filter to matching
+# subject name/repo/commit, then cryptographically verify the DSSE signature,
+# Fulcio certificate, Rekor entry and OIDC workflow identity offline with
+# `gh attestation verify --bundle` (no GitHub login needed). See docs/live.md.
 built_by_github() { # program
-    local digest name answer
+    local digest name answer bundle_file
     digest=$(sha256sum "$1" | cut -d' ' -f1)
     name=${1##*/}
     answer=$(curl -fsS --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/JohanBaskovec/$repo/attestations/sha256:$digest") || return 1
+    bundle_file=$workdir/attestation-$name.jsonl
     python3 -I -c '
 import base64, json, os, sys, urllib.parse, urllib.request
-repo, commit, digest, name = sys.argv[1:]
+repo, commit, digest, name, out_path = sys.argv[1:]
 repo_url = f"https://github.com/johanbaskovec/{repo}".lower()
+matched = []
 for attestation in json.loads(sys.stdin.read()).get("attestations", []):
     bundle = attestation.get("bundle")
     if not bundle and attestation.get("bundle_url"):
         parsed = urllib.parse.urlparse(attestation["bundle_url"])
-        if parsed.scheme != "https" or not (parsed.hostname or "").endswith((".githubusercontent.com", "github.com")):
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (host == "github.com" or host.endswith((".github.com", ".githubusercontent.com"))):
             continue
         with urllib.request.urlopen(attestation["bundle_url"], timeout=20) as response:
             bundle = json.load(response)
@@ -198,19 +203,32 @@ for attestation in json.loads(sys.stdin.read()).get("attestations", []):
             and workflow["repository"].lower() == repo_url
             and workflow["path"] == ".github/workflows/dev.yml" and workflow["ref"] == "refs/heads/dev"
             and any(d.get("digest", {}).get("gitCommit") == commit
-                    and d.get("uri", "").lower().startswith(f"git+{repo_url}")
+                    and (d.get("uri", "").lower() == f"git+{repo_url}" or d.get("uri", "").lower().startswith(f"git+{repo_url}@"))
                     for d in build.get("resolvedDependencies", []))):
-        sys.exit(0)
-sys.exit(1)' "$repo" "$commit" "$digest" "$name" <<<"$answer"
+        matched.append(bundle)
+if not matched:
+    sys.exit(1)
+with open(out_path, "w") as f:
+    for b in matched:
+        f.write(json.dumps(b) + "\n")
+' "$repo" "$commit" "$digest" "$name" "$bundle_file" <<<"$answer" || return 1
+    HOME="$workdir" gh attestation verify "$1" \
+        --bundle "$bundle_file" \
+        --repo "JohanBaskovec/$repo" \
+        --signer-workflow "JohanBaskovec/$repo/.github/workflows/dev.yml" \
+        --source-ref "refs/heads/dev" \
+        --source-digest "$commit" \
+        --deny-self-hosted-runners >/dev/null
 }
 case $repo in
 cloud | voyage_voyage)
     command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
+    command -v gh >/dev/null || fail "gh (GitHub CLI) is needed to verify GitHub's build signatures: apt install gh"
     for unit in "${units[@]}"; do
         built_by_github "$staged/${program[$unit]##*/}" ||
-            fail "${program[$unit]##*/}: GitHub has no proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
+            fail "${program[$unit]##*/}: GitHub has no valid signed proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
     done
-    say "GitHub built these programs from ${commit:0:7}"
+    say "GitHub's signed proof matches ${commit:0:7}"
     ;;
 *) echo "(the programs of $repo aren't checked: its dev.yml doesn't publish proofs yet)" ;;
 esac

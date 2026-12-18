@@ -24,14 +24,14 @@ first time it runs on the server.
 
 ## What it does
 
-0. **Origin:** GitHub publishes a signed proof for each program it builds
+0. **Origin:** GitHub publishes a signed Sigstore proof for each program it builds
    (`dev.yml`, "attest-build-provenance"). `deploy-live cloud` (and `voyage`) asks GitHub for
-   the proof of each program, by its sha256, and stops if it wasn't built by
-   `dev.yml` from this very commit: a program changed on this server since it
-   was downloaded has none. This trusts GitHub's answer over HTTPS; it doesn't
-   check the signature itself, so a root on this server could get around it by
-   changing `deploy-live` too, but not unnoticed by mistake. Builds made before
-   this check have no proof: put a newer commit live. Needs `python3`.
+   the proof of each program, by its sha256, and verifies its cryptographic
+   signature, Fulcio certificate, Rekor entry and OIDC workflow identity offline
+   with `gh attestation verify --bundle` (no GitHub login needed): it stops if
+   the program wasn't built on GitHub-hosted runners by `dev.yml` on `dev` from
+   this very commit. Builds made before this check have no proof: put a newer
+   commit live. Needs `python3` and `gh` (`apt install gh`).
    `personal_website_terminal` doesn't publish proofs yet, so `site` isn't
    checked.
 1. **Trial:** each new program starts on a copy of the live data, without a

@@ -23,23 +23,29 @@ trap 'rm -rf "$tmp"' EXIT
 status=0
 
 # Was this program built by GitHub's dev.yml, from this commit of dev? GitHub
-# publishes a signed proof for each ("attest-build-provenance"), found by the
-# program's sha256. The same check as deploy-live's.
+# publishes a signed Sigstore proof for each ("attest-build-provenance"), found
+# by the program's sha256. We fetch the bundle(s) publicly, filter to matching
+# subject/repo/commit, then verify the DSSE signature, Fulcio certificate, Rekor
+# proof and OIDC workflow identity offline with `gh attestation verify --bundle`.
 built_by_github() { # program repository commit
-    local digest name answer
+    local digest name answer bundle_file
+    command -v gh >/dev/null || { echo "$2: gh (GitHub CLI) is needed to verify build signatures"; return 1; }
     digest=$(sha256sum "$1" | cut -d' ' -f1)
     name=${1##*/}
     answer=$(curl -fsS --proto =https --proto-redir =https -m 20 -H 'Accept: application/vnd.github+json' \
         "https://api.github.com/repos/JohanBaskovec/$2/attestations/sha256:$digest") || return 1
+    bundle_file=$tmp/attestation-$2-$name.jsonl
     python3 -I -c '
 import base64, json, os, sys, urllib.parse, urllib.request
-repo, commit, digest, name = sys.argv[1:]
+repo, commit, digest, name, out_path = sys.argv[1:]
 repo_url = f"https://github.com/johanbaskovec/{repo}".lower()
+matched = []
 for attestation in json.loads(sys.stdin.read()).get("attestations", []):
     bundle = attestation.get("bundle")
     if not bundle and attestation.get("bundle_url"):
         parsed = urllib.parse.urlparse(attestation["bundle_url"])
-        if parsed.scheme != "https" or not (parsed.hostname or "").endswith((".githubusercontent.com", "github.com")):
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (host == "github.com" or host.endswith((".github.com", ".githubusercontent.com"))):
             continue
         with urllib.request.urlopen(attestation["bundle_url"], timeout=20) as response:
             bundle = json.load(response)
@@ -54,10 +60,22 @@ for attestation in json.loads(sys.stdin.read()).get("attestations", []):
             and workflow["repository"].lower() == repo_url
             and workflow["path"] == ".github/workflows/dev.yml" and workflow["ref"] == "refs/heads/dev"
             and any(d.get("digest", {}).get("gitCommit") == commit
-                    and d.get("uri", "").lower().startswith(f"git+{repo_url}")
+                    and (d.get("uri", "").lower() == f"git+{repo_url}" or d.get("uri", "").lower().startswith(f"git+{repo_url}@"))
                     for d in build.get("resolvedDependencies", []))):
-        sys.exit(0)
-sys.exit(1)' "$2" "$3" "$digest" "$name" <<<"$answer"
+        matched.append(bundle)
+if not matched:
+    sys.exit(1)
+with open(out_path, "w") as f:
+    for b in matched:
+        f.write(json.dumps(b) + "\n")
+' "$2" "$3" "$digest" "$name" "$bundle_file" <<<"$answer" || return 1
+    HOME="$tmp" gh attestation verify "$1" \
+        --bundle "$bundle_file" \
+        --repo "JohanBaskovec/$2" \
+        --signer-workflow "JohanBaskovec/$2/.github/workflows/dev.yml" \
+        --source-ref "refs/heads/dev" \
+        --source-digest "$3" \
+        --deny-self-hosted-runners >/dev/null
 }
 
 keep_build() { # repository commit programs...
