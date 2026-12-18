@@ -220,18 +220,13 @@ with open(out_path, "w") as f:
         --source-digest "$commit" \
         --deny-self-hosted-runners >/dev/null
 }
-case $repo in
-cloud | voyage_voyage)
-    command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
-    command -v gh >/dev/null || fail "gh (GitHub CLI) is needed to verify GitHub's build signatures: apt install gh"
-    for unit in "${units[@]}"; do
-        built_by_github "$staged/${program[$unit]##*/}" ||
-            fail "${program[$unit]##*/}: GitHub has no valid signed proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
-    done
-    say "GitHub's signed proof matches ${commit:0:7}"
-    ;;
-*) echo "(the programs of $repo aren't checked: its dev.yml doesn't publish proofs yet)" ;;
-esac
+command -v python3 >/dev/null || fail "python3 is needed to read GitHub's proofs"
+command -v gh >/dev/null || fail "gh (GitHub CLI) is needed to verify GitHub's build signatures: apt install gh"
+for unit in "${units[@]}"; do
+    built_by_github "$staged/${program[$unit]##*/}" ||
+        fail "${program[$unit]##*/}: GitHub has no valid signed proof that it built this program from ${commit:0:7}. It may have been changed on this server, or GitHub can't be reached. Nothing was changed."
+done
+say "GitHub's signed proof matches ${commit:0:7}"
 if [ $trying = no ] && [ $same = yes ]; then
     say "${commit:0:7} is already live"
     exit 0
