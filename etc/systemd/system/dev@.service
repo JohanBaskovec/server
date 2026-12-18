@@ -23,7 +23,9 @@ RestartSec=5
 User=webapps-dev
 Group=webapps-dev
 UMask=0077
-InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/ntfy -/var/backups
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/ntfy -/var/lib/voyage -/var/backups
+IPAddressDeny=any
+IPAddressAllow=localhost
 
 # The live sites go first.
 MemoryMax=300M
@@ -39,12 +41,18 @@ PrivateDevices=yes
 ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
+RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target

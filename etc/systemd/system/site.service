@@ -20,6 +20,7 @@ Environment=MAIL_TO=contact@johanbaskovec.fr
 # passes it to the service; if the file doesn't exist, messages are only stored.
 ImportCredential=site-smtp-password
 StateDirectory=site
+StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=2
 
@@ -31,9 +32,11 @@ User=website
 Group=website
 # Its database (the contact messages) is readable only by it.
 UMask=0077
-# And not even visible: the apps', the dev sites', the backups.
-InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/dev -/var/lib/ntfy -/var/backups
+# And not even visible: the apps', the dev sites', voyage, the backups.
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/backups
 ProtectProc=invisible
+MemoryMax=256M
+TasksMax=100
 
 # Sandboxing: the process can only write to its state directories.
 NoNewPrivileges=yes
@@ -43,12 +46,18 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
+RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target

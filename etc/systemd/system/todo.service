@@ -11,6 +11,7 @@ Environment=BIND=127.0.0.1:3000
 Environment=RUST_LOG=todo=info,common=info,tower_http=info
 Environment=NO_COLOR=1
 StateDirectory=todo accounts
+StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=2
 
@@ -20,6 +21,13 @@ User=webapps
 Group=webapps
 # Databases are readable only by webapps (they contain password hashes).
 UMask=0077
+InaccessiblePaths=-/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/backups
+
+# Only nginx on this machine talks to it; it never reaches out.
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=512M
+TasksMax=100
 
 # Sandboxing: the process can only write to its state directories.
 NoNewPrivileges=yes
@@ -27,14 +35,21 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectProc=invisible
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
+RestrictRealtime=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target
