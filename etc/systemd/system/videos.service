@@ -1,0 +1,54 @@
+[Unit]
+Description=videos.johanbaskovec.fr chunked video upload API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/videos-upload
+Environment=BIND=127.0.0.1:3005
+Environment=VIDEOS_DIR=/var/www/videos
+Environment=PUBLIC_BASE_URL=https://videos.johanbaskovec.fr
+Environment=PYTHONUNBUFFERED=1
+# Bearer token required for all /upload/ requests (root only on disk).
+LoadCredential=upload-token:/etc/credstore/videos-upload-token
+Restart=on-failure
+RestartSec=3
+
+# A user of its own: it can only write to /var/www/videos (and its private
+# .uploads staging directory inside it), with zero access to the apps, site,
+# voyage, ntfy, or backups. Made once: see "Made once" in the README.
+User=videos
+Group=videos
+UMask=0022
+ReadWritePaths=/var/www/videos
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/lib/contact-mail-alert -/var/backups
+# Only local nginx talks to it; it never makes outbound connections.
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+TasksMax=50
+
+# Sandboxing: the process can only write to /var/www/videos.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
