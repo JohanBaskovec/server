@@ -50,14 +50,15 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `dev@site` | the dev copy of the site | `website-dev` | 3103 |
 | `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)), settings in `etc/voyage/voyage.env`; its accounts and zones with `voyage-admin` | `voyage` | 8471 |
 | `valhalla` | routes on the OpenStreetMap map, for voyage's track ([docs/valhalla.md](docs/valhalla.md)) | dynamic | 8002 |
+| `videos` | videos.johanbaskovec.fr, public video hosting in `/var/www/videos` + token-protected chunked `/upload/` API (`usr/local/bin/videos-upload`) | `videos` | 3005 |
 | (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 
 - **Users:** the apps share one accounts database, so they run as one user.
   The site, with its public contact form, has its own: it can't read the apps'
-  data. Same for voyage, and for the dev copies, which can't read the live data
-  either.
+  data. Same for voyage, videos, and for the dev copies, which can't read the
+  live data either.
 - **Programs:** all built by GitHub from the `dev` branches, fetched by the
   server (`dev-update`) and put live by hand (`deploy-live`). GitHub has no
   access to the server.
@@ -68,8 +69,8 @@ All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 - **Firewall (ufw):** SSH from anywhere (rate limited); ports 80/443 only from
   Cloudflare's IP ranges (cloudflare.com/ips-v4, /ips-v6).
 - **Secrets**, not here: `/etc/credstore/` (the site's mailbox password, ntfy's
-  token, root only), `/etc/nginx/dev.htpasswd` and `/etc/nginx/dev-gate.conf`
-  (the dev sites' password).
+  token, videos' upload token, root only), `/etc/nginx/dev.htpasswd` and
+  `/etc/nginx/dev-gate.conf` (the dev sites' password).
 - **ntfy** (Debian package), `etc/ntfy/server.yml` and
   `etc/systemd/system/ntfy.service.d/`: behind nginx at ntfy.johanbaskovec.fr.
   Everything is denied by default; users are managed with
@@ -100,6 +101,14 @@ users, give them their data (the services stopped):
     chown -R website:website /var/lib/site /var/lib/contact-mail-alert
     chown -R website-dev:website-dev /var/lib/dev/site
     install -d -o website -g website -m 700 /var/backups/site
+
+The `videos` user, storage directory, and upload bearer token (for
+`videos.johanbaskovec.fr`):
+
+    useradd --system --no-create-home --shell /usr/sbin/nologin videos
+    install -d -o videos -g videos -m 755 /var/www/videos
+    install -d -o root -g root -m 700 /etc/credstore
+    (umask 077 && openssl rand -hex 32 > /etc/credstore/videos-upload-token)
 
 Voyage used to be deployed by GitHub over SSH, as a user `voyage-deploy`
 allowed to run a script as root. `deploy-live voyage` replaces it: once the

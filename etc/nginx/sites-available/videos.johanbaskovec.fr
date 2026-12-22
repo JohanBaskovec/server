@@ -1,0 +1,88 @@
+# Public video hosting (videos.johanbaskovec.fr): static media files served
+# directly by nginx from /var/www/videos (native HTTP Range streaming), plus a
+# token-protected chunked upload API under /upload/ (chunks <= 50 MB stay below
+# Cloudflare's 100 MB request-body limit).
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name videos.johanbaskovec.fr;
+    include snippets/tls-johanbaskovec.fr.conf;
+
+    root /var/www/videos;
+    index index.html;
+
+    # Ensure media/subtitle extensions missing from default mime.types are
+    # served with accurate Content-Type under X-Content-Type-Options: nosniff.
+    include /etc/nginx/mime.types;
+    types {
+        text/vtt            vtt;
+        text/plain          srt;
+        audio/wav           wav;
+        video/x-matroska    mkv;
+    }
+
+    # Never expose hidden staging files (.uploads/) or dotfiles.
+    location ~ /\. {
+        return 404;
+    }
+
+    # Token-protected chunked upload API (proxied to videos.service on 127.0.0.1:3005).
+    location ^~ /upload/ {
+        limit_req zone=videos_upload burst=30 nodelay;
+        client_max_body_size 64m;
+        proxy_pass http://127.0.0.1:3005;
+        include snippets/proxy-app.conf;
+        proxy_set_header Cookie "";
+        proxy_set_header Upgrade "";
+        proxy_set_header Connection "close";
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_hide_header Cache-Control;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    # Generated index page refreshes right away when a new video is uploaded.
+    location = / {
+        limit_except GET HEAD {
+            deny all;
+        }
+        try_files /index.html =404;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "no-cache" always;
+        add_header Content-Security-Policy "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+    }
+
+    location = /index.html {
+        limit_except GET HEAD {
+            deny all;
+        }
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "no-cache" always;
+        add_header Content-Security-Policy "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+    }
+
+    # Public read-only media files.
+    location / {
+        limit_except GET HEAD {
+            deny all;
+        }
+        try_files $uri =404;
+        sendfile on;
+        tcp_nopush on;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "public, max-age=3600" always;
+        add_header Content-Security-Policy "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+    }
+}

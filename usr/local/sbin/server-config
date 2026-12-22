@@ -154,6 +154,7 @@ install_files() {
         /etc/dev/*.env) name=${path##*/}; restart+=("dev@${name%.env}") ;;
         /etc/voyage/*) restart+=(voyage) ;;
         /etc/ntfy/*) restart+=(ntfy) ;;
+        /usr/local/bin/videos-upload) restart+=(videos.service) ;;
         esac
     done
     [ ${#done[@]} -gt 0 ] || { echo "Nothing installed."; return 0; }
