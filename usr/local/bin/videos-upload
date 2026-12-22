@@ -10,6 +10,7 @@ request-body limit while allowing multi-gigabyte video uploads.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import hashlib
 import hmac
 import html
@@ -36,12 +37,35 @@ ALLOWED_EXTENSIONS = frozenset({
 VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mov"})
 AUDIO_EXTENSIONS = frozenset({".mp3", ".m4a", ".wav"})
 RESERVED_NAMES = frozenset({"index.html", "style.css"})
+RESERVED_TOP_DIRS = frozenset({"sessions", "files"})
 SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 READ_BUF_SIZE = 1024 * 1024  # 1 MiB streaming buffer
 SESSION_TTL_SECS = 24 * 3600
+DEFAULT_MAX_ACTIVE_SESSIONS = 16
+REQUEST_TIMEOUT_SECS = 60
+
+
+class InsufficientStorageError(Exception):
+    pass
+
+
+class ClientTransferError(Exception):
+    pass
+
+
+class ConflictError(Exception):
+    pass
+
+
+class ChecksumMismatchError(Exception):
+    pass
+
+
+class TooManySessionsError(Exception):
+    pass
 
 STYLE_CSS = """\
 :root {
@@ -180,6 +204,8 @@ def validate_relpath(raw_path: str) -> Path:
     for part in parts:
         if not SEGMENT_RE.match(part) or part in (".", ".."):
             raise ValueError(f"invalid path segment: {part!r}")
+    if len(parts) >= 2 and parts[0].lower() in RESERVED_TOP_DIRS:
+        raise ValueError(f"reserved top-level directory: {parts[0]}")
     name = parts[-1]
     if name.lower() in RESERVED_NAMES:
         raise ValueError(f"reserved filename: {name}")
@@ -189,9 +215,11 @@ def validate_relpath(raw_path: str) -> Path:
     return Path(*parts)
 
 
-def validate_sha256(value: str | None) -> str | None:
+def validate_sha256(value: object) -> str | None:
     if value is None or value == "":
         return None
+    if not isinstance(value, str):
+        raise ValueError("sha256 must be 64 lowercase hex characters")
     norm = value.strip().lower()
     if not SHA256_RE.match(norm):
         raise ValueError("sha256 must be 64 lowercase hex characters")
@@ -217,6 +245,7 @@ class VideoStore:
         max_file_bytes: int,
         max_chunk_bytes: int,
         min_free_bytes: int,
+        max_active_sessions: int = DEFAULT_MAX_ACTIVE_SESSIONS,
     ) -> None:
         self.root = root.resolve()
         self.staging = self.root / ".uploads"
@@ -224,23 +253,34 @@ class VideoStore:
         self.max_file_bytes = max_file_bytes
         self.max_chunk_bytes = max_chunk_bytes
         self.min_free_bytes = min_free_bytes
-        self._index_lock = threading.Lock()
+        self.max_active_sessions = max_active_sessions
+        self._fs_lock = threading.RLock()
         self._sessions_lock = threading.Lock()
         self._session_locks: dict[str, threading.Lock] = {}
 
         self.root.mkdir(parents=True, exist_ok=True)
         self.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.staging, 0o700)
-        self.cleanup_stale_sessions()
+        self.cleanup_stale_sessions(startup=True)
         self.rebuild_index()
 
-    def _session_lock(self, sid: str) -> threading.Lock:
+    def _acquire_session_lock(self, sid: str) -> threading.Lock:
+        if not SESSION_ID_RE.match(sid):
+            raise FileNotFoundError("unknown upload session")
         with self._sessions_lock:
             lock = self._session_locks.get(sid)
             if lock is None:
+                meta_path = self.staging / f"{sid}.json"
+                part_path = self.staging / f"{sid}.part"
+                if not meta_path.is_file() or not part_path.is_file():
+                    raise FileNotFoundError("unknown upload session")
                 lock = threading.Lock()
                 self._session_locks[sid] = lock
             return lock
+
+    def _drop_session_lock(self, sid: str) -> None:
+        with self._sessions_lock:
+            self._session_locks.pop(sid, None)
 
     def _resolve_target(self, relpath: Path) -> Path:
         target = (self.root / relpath).resolve()
@@ -252,24 +292,86 @@ class VideoStore:
             raise ValueError("path enters staging directory")
         return target
 
+    def _check_target_conflicts(self, target: Path) -> None:
+        if target.is_dir() or target.is_symlink():
+            raise ConflictError(f"target path conflicts with existing entry: {target.name}")
+        parent = target.parent
+        while parent != self.root:
+            if parent.exists() and (not parent.is_dir() or parent.is_symlink()):
+                raise ConflictError(f"parent path is an existing file: {parent.name}")
+            parent = parent.parent
+
+    def _pending_sessions_stats(self) -> tuple[int, int]:
+        count = 0
+        remaining_bytes = 0
+        for meta_path in self.staging.glob("*.json"):
+            sid = meta_path.stem
+            if not SESSION_ID_RE.match(sid):
+                continue
+            part_path = self.staging / f"{sid}.part"
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                expected = int(meta["size"])
+                current = part_path.stat().st_size if part_path.is_file() else 0
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                continue
+            count += 1
+            remaining_bytes += max(0, expected - current)
+        return count, remaining_bytes
+
     def check_free_space(self, needed_bytes: int) -> None:
         free = shutil.disk_usage(self.root).free
         if free - needed_bytes < self.min_free_bytes:
-            raise OSError(
+            raise InsufficientStorageError(
                 f"insufficient disk space: {format_size(free)} free, "
                 f"need {format_size(needed_bytes)} plus {format_size(self.min_free_bytes)} reserve"
             )
 
-    def cleanup_stale_sessions(self) -> None:
+    def cleanup_stale_sessions(self, *, startup: bool = False) -> None:
         now = time.time()
-        for meta_path in self.staging.glob("*.json"):
+        for meta_path in list(self.staging.glob("*.json")):
+            sid = meta_path.stem
+            with self._sessions_lock:
+                lock = self._session_locks.get(sid)
+                if lock is None:
+                    try:
+                        if now - meta_path.stat().st_mtime > SESSION_TTL_SECS:
+                            meta_path.unlink(missing_ok=True)
+                            (self.staging / f"{sid}.part").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+                if not lock.acquire(blocking=False):
+                    continue
             try:
                 if now - meta_path.stat().st_mtime > SESSION_TTL_SECS:
-                    sid = meta_path.stem
                     meta_path.unlink(missing_ok=True)
                     (self.staging / f"{sid}.part").unlink(missing_ok=True)
+                    self._drop_session_lock(sid)
             except OSError:
                 pass
+            finally:
+                lock.release()
+
+        # Clean orphaned direct-PUT / atomic-index temp files and dangling .part files.
+        for entry in list(self.staging.iterdir()):
+            name = entry.name
+            if name.startswith("put-") and name.endswith(".part") or name.startswith("pub-") and name.endswith(".tmp"):
+                try:
+                    if startup or now - entry.stat().st_mtime > SESSION_TTL_SECS:
+                        entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            elif name.endswith(".part") and SESSION_ID_RE.match(entry.stem):
+                sid = entry.stem
+                with self._sessions_lock:
+                    if sid in self._session_locks or (self.staging / f"{sid}.json").exists():
+                        continue
+                    try:
+                        if startup or now - entry.stat().st_mtime > SESSION_TTL_SECS:
+                            entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def _atomic_write_public(self, dest: Path, data: bytes) -> None:
         tmp = self.staging / f"pub-{secrets.token_hex(8)}.tmp"
@@ -300,7 +402,10 @@ class VideoStore:
                 if full.suffix.lower() not in ALLOWED_EXTENSIONS:
                     continue
                 rel = full.relative_to(self.root).as_posix()
-                st = full.stat()
+                try:
+                    st = full.stat()
+                except FileNotFoundError:
+                    continue
                 items.append({
                     "path": rel,
                     "size": st.st_size,
@@ -310,7 +415,7 @@ class VideoStore:
         return items
 
     def rebuild_index(self) -> None:
-        with self._index_lock:
+        with self._fs_lock:
             files = self.list_files()
             groups: dict[str, list[dict[str, object]]] = {}
             for item in files:
@@ -327,7 +432,7 @@ class VideoStore:
                     for item in groups[folder]:
                         rel = str(item["path"])
                         fname = rel.rsplit("/", 1)[-1]
-                        href = "/".join(quote(seg) for seg in rel.split("/"))
+                        href = "/" + "/".join(quote(seg) for seg in rel.split("/"))
                         ext = Path(fname).suffix.lower()
                         size_str = format_size(int(item["size"]))
                         date_str = dt.datetime.fromtimestamp(
@@ -336,12 +441,12 @@ class VideoStore:
                         media_html = ""
                         if ext in VIDEO_EXTENSIONS:
                             media_html = (
-                                f'<video controls preload="metadata" '
+                                f'<video controls preload="none" '
                                 f'src="{html.escape(href, quote=True)}"></video>'
                             )
                         elif ext in AUDIO_EXTENSIONS:
                             media_html = (
-                                f'<audio controls preload="metadata" '
+                                f'<audio controls preload="none" '
                                 f'src="{html.escape(href, quote=True)}"></audio>'
                             )
                         cards.append(
@@ -379,36 +484,64 @@ class VideoStore:
             self._atomic_write_public(self.root / "style.css", STYLE_CSS.encode("utf-8"))
             self._atomic_write_public(self.root / "index.html", page.encode("utf-8"))
 
-    def publish_staging_file(self, tmp_path: Path, relpath: Path) -> Path:
-        target = self._resolve_target(relpath)
-        target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-        os.chmod(tmp_path, 0o644)
-        os.replace(tmp_path, target)
-        self.rebuild_index()
-        return target
+    def publish_staging_file(
+        self, tmp_path: Path, relpath: Path, *, meta_to_remove: Path | None = None
+    ) -> Path:
+        with self._fs_lock:
+            target = self._resolve_target(relpath)
+            self._check_target_conflicts(target)
+            try:
+                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, target)
+            except (IsADirectoryError, NotADirectoryError, FileExistsError) as exc:
+                raise ConflictError(f"path conflict publishing {relpath.as_posix()}: {exc}") from exc
+            except OSError as exc:
+                if exc.errno == errno.ENOSPC:
+                    raise InsufficientStorageError("disk full while publishing file") from exc
+                raise
+            if meta_to_remove is not None:
+                meta_to_remove.unlink(missing_ok=True)
+            self.rebuild_index()
+            return target
 
     def create_session(self, relpath: Path, size: int, sha256: str | None) -> dict[str, object]:
         self.cleanup_stale_sessions()
         if size <= 0 or size > self.max_file_bytes:
             raise ValueError(f"size must be between 1 and {self.max_file_bytes} bytes")
-        self._resolve_target(relpath)
-        self.check_free_space(size)
+        target = self._resolve_target(relpath)
+        self._check_target_conflicts(target)
 
-        sid = secrets.token_hex(16)
-        meta_path = self.staging / f"{sid}.json"
-        part_path = self.staging / f"{sid}.part"
-        meta = {
-            "id": sid,
-            "path": relpath.as_posix(),
-            "size": size,
-            "sha256": sha256,
-            "created_at": int(time.time()),
-        }
-        fd = os.open(part_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(meta, f)
+        with self._sessions_lock:
+            active_count, pending_bytes = self._pending_sessions_stats()
+            if active_count >= self.max_active_sessions:
+                raise TooManySessionsError(
+                    f"too many active upload sessions (max {self.max_active_sessions})"
+                )
+            self.check_free_space(size + pending_bytes)
+
+            sid = secrets.token_hex(16)
+            meta_path = self.staging / f"{sid}.json"
+            part_path = self.staging / f"{sid}.part"
+            meta = {
+                "id": sid,
+                "path": relpath.as_posix(),
+                "size": size,
+                "sha256": sha256,
+                "created_at": int(time.time()),
+            }
+            try:
+                fd = os.open(part_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+                fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(meta, f)
+            except Exception:
+                meta_path.unlink(missing_ok=True)
+                part_path.unlink(missing_ok=True)
+                raise
+            self._session_locks[sid] = threading.Lock()
+
         return {
             "id": sid,
             "path": relpath.as_posix(),
@@ -428,7 +561,8 @@ class VideoStore:
         return meta, meta_path, part_path
 
     def get_session(self, sid: str) -> dict[str, object]:
-        with self._session_lock(sid):
+        lock = self._acquire_session_lock(sid)
+        with lock:
             meta, _, part_path = self._read_session(sid)
             return {
                 "id": sid,
@@ -441,50 +575,69 @@ class VideoStore:
     def append_chunk(self, sid: str, offset: int, length: int, rfile) -> dict[str, object]:
         if length <= 0 or length > self.max_chunk_bytes:
             raise ValueError(f"chunk size must be between 1 and {self.max_chunk_bytes} bytes")
-        with self._session_lock(sid):
+        lock = self._acquire_session_lock(sid)
+        with lock:
             meta, meta_path, part_path = self._read_session(sid)
             current_size = part_path.stat().st_size
             expected_size = int(meta["size"])
             if offset != current_size:
-                raise PermissionError(f"offset mismatch: expected {current_size}, got {offset}")
+                raise ConflictError(f"offset mismatch: expected {current_size}, got {offset}")
             if offset + length > expected_size:
                 raise ValueError(f"chunk exceeds declared size ({expected_size} bytes)")
+            self.check_free_space(length)
             written = 0
             try:
                 with part_path.open("r+b") as f:
                     f.seek(current_size)
                     remaining = length
                     while remaining > 0:
-                        buf = rfile.read(min(READ_BUF_SIZE, remaining))
+                        try:
+                            buf = rfile.read(min(READ_BUF_SIZE, remaining))
+                        except TimeoutError as exc:
+                            raise ClientTransferError("timed out while reading chunk") from exc
                         if not buf:
-                            raise IOError("unexpected EOF while reading chunk")
-                        f.write(buf)
+                            raise ClientTransferError("unexpected EOF while reading chunk")
+                        try:
+                            f.write(buf)
+                        except OSError as exc:
+                            if exc.errno == errno.ENOSPC:
+                                raise InsufficientStorageError("disk full while writing chunk") from exc
+                            raise
                         written += len(buf)
                         remaining -= len(buf)
                 os.utime(meta_path, None)
             except Exception:
                 # Truncate back to clean offset so the client can safely retry this chunk.
-                with part_path.open("r+b") as f:
-                    f.truncate(current_size)
+                try:
+                    with part_path.open("r+b") as f:
+                        f.truncate(current_size)
+                except OSError:
+                    pass
                 raise
             return {"id": sid, "offset": current_size + written, "size": expected_size}
 
     def complete_session(self, sid: str) -> dict[str, object]:
-        with self._session_lock(sid):
+        lock = self._acquire_session_lock(sid)
+        with lock:
             meta, meta_path, part_path = self._read_session(sid)
             expected_size = int(meta["size"])
             actual_size = part_path.stat().st_size
             if actual_size != expected_size:
-                raise ValueError(f"incomplete upload: got {actual_size} of {expected_size} bytes")
+                raise ConflictError(f"incomplete upload: got {actual_size} of {expected_size} bytes")
             digest = file_sha256(part_path)
             expected_sha = meta.get("sha256")
-            if expected_sha and not hmac.compare_digest(digest, str(expected_sha)):
-                raise LookupError(f"sha256 mismatch: expected {expected_sha}, got {digest}")
+            if expected_sha and not hmac.compare_digest(
+                digest.encode("ascii"), str(expected_sha).encode("ascii")
+            ):
+                meta_path.unlink(missing_ok=True)
+                part_path.unlink(missing_ok=True)
+                self._drop_session_lock(sid)
+                raise ChecksumMismatchError(
+                    f"sha256 mismatch: expected {expected_sha}, got {digest}"
+                )
             relpath = validate_relpath(str(meta["path"]))
-            self.publish_staging_file(part_path, relpath)
-            meta_path.unlink(missing_ok=True)
-        with self._sessions_lock:
-            self._session_locks.pop(sid, None)
+            self.publish_staging_file(part_path, relpath, meta_to_remove=meta_path)
+            self._drop_session_lock(sid)
         rel_str = relpath.as_posix()
         return {
             "path": rel_str,
@@ -494,12 +647,12 @@ class VideoStore:
         }
 
     def abort_session(self, sid: str) -> None:
-        with self._session_lock(sid):
+        lock = self._acquire_session_lock(sid)
+        with lock:
             _, meta_path, part_path = self._read_session(sid)
             meta_path.unlink(missing_ok=True)
             part_path.unlink(missing_ok=True)
-        with self._sessions_lock:
-            self._session_locks.pop(sid, None)
+            self._drop_session_lock(sid)
 
     def put_direct(self, relpath: Path, length: int, expected_sha: str | None, rfile) -> dict[str, object]:
         if length <= 0 or length > self.max_chunk_bytes:
@@ -507,7 +660,8 @@ class VideoStore:
                 f"direct PUT size must be between 1 and {self.max_chunk_bytes} bytes "
                 "(use chunked sessions for larger files)"
             )
-        self._resolve_target(relpath)
+        target = self._resolve_target(relpath)
+        self._check_target_conflicts(target)
         self.check_free_space(length)
 
         tmp_path = self.staging / f"put-{secrets.token_hex(12)}.part"
@@ -517,15 +671,27 @@ class VideoStore:
             with os.fdopen(fd, "wb") as f:
                 remaining = length
                 while remaining > 0:
-                    buf = rfile.read(min(READ_BUF_SIZE, remaining))
+                    try:
+                        buf = rfile.read(min(READ_BUF_SIZE, remaining))
+                    except TimeoutError as exc:
+                        raise ClientTransferError("timed out while reading upload body") from exc
                     if not buf:
-                        raise IOError("unexpected EOF while reading upload body")
-                    f.write(buf)
+                        raise ClientTransferError("unexpected EOF while reading upload body")
+                    try:
+                        f.write(buf)
+                    except OSError as exc:
+                        if exc.errno == errno.ENOSPC:
+                            raise InsufficientStorageError("disk full while writing upload body") from exc
+                        raise
                     h.update(buf)
                     remaining -= len(buf)
             digest = h.hexdigest()
-            if expected_sha and not hmac.compare_digest(digest, expected_sha):
-                raise LookupError(f"sha256 mismatch: expected {expected_sha}, got {digest}")
+            if expected_sha and not hmac.compare_digest(
+                digest.encode("ascii"), expected_sha.encode("ascii")
+            ):
+                raise ChecksumMismatchError(
+                    f"sha256 mismatch: expected {expected_sha}, got {digest}"
+                )
             self.publish_staging_file(tmp_path, relpath)
         except Exception:
             tmp_path.unlink(missing_ok=True)
@@ -539,18 +705,19 @@ class VideoStore:
         }
 
     def delete_file(self, relpath: Path) -> None:
-        target = self._resolve_target(relpath)
-        if not target.is_file() or target.is_symlink():
-            raise FileNotFoundError("file not found")
-        target.unlink()
-        parent = target.parent
-        while parent != self.root:
-            try:
-                parent.rmdir()
-            except OSError:
-                break
-            parent = parent.parent
-        self.rebuild_index()
+        with self._fs_lock:
+            target = self._resolve_target(relpath)
+            if not target.is_file() or target.is_symlink():
+                raise FileNotFoundError("file not found")
+            target.unlink()
+            parent = target.parent
+            while parent != self.root:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
+            self.rebuild_index()
 
 
 class UploadServer(ThreadingHTTPServer):
@@ -565,6 +732,7 @@ class UploadServer(ThreadingHTTPServer):
 
 class UploadHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_TIMEOUT_SECS
     server: UploadServer
 
     def log_message(self, fmt: str, *args) -> None:
@@ -584,13 +752,25 @@ class UploadHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_os_error(self, exc: OSError) -> None:
+        if exc.errno == errno.ENOSPC:
+            self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+        else:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal server error"})
+
     def _check_auth(self) -> bool:
         auth = self.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "missing bearer token"})
             return False
         provided = auth[7:].strip()
-        if not hmac.compare_digest(provided, self.server.token):
+        try:
+            ok = hmac.compare_digest(
+                provided.encode("utf-8"), self.server.token.encode("utf-8")
+            )
+        except UnicodeEncodeError:
+            ok = False
+        if not ok:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "invalid token"})
             return False
         return True
@@ -649,18 +829,35 @@ class UploadHandler(BaseHTTPRequestHandler):
             if length is None:
                 return
             try:
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                try:
+                    raw_body = self.rfile.read(length)
+                except TimeoutError as exc:
+                    raise ClientTransferError("timed out while reading request body") from exc
+                if len(raw_body) != length:
+                    raise ClientTransferError("unexpected EOF while reading request body")
+                body = json.loads(raw_body.decode("utf-8"))
                 if not isinstance(body, dict):
                     raise ValueError("JSON object required")
-                relpath = validate_relpath(str(body.get("path", "")))
-                size = int(body.get("size", 0))
+                raw_path = body.get("path")
+                if not isinstance(raw_path, str):
+                    raise ValueError("path must be a string")
+                relpath = validate_relpath(raw_path)
+                raw_size = body.get("size")
+                if isinstance(raw_size, bool) or not isinstance(raw_size, int):
+                    raise ValueError("size must be an integer")
                 sha256 = validate_sha256(body.get("sha256"))
-                info = self.server.store.create_session(relpath, size, sha256)
+                info = self.server.store.create_session(relpath, raw_size, sha256)
                 self._send_json(HTTPStatus.CREATED, info)
-            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError, ClientTransferError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            except OSError as exc:
+            except ConflictError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            except TooManySessionsError as exc:
+                self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(exc)})
+            except InsufficientStorageError as exc:
                 self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+            except OSError as exc:
+                self._send_os_error(exc)
             return
 
         if path.startswith("/upload/sessions/") and path.endswith("/complete"):
@@ -669,16 +866,24 @@ class UploadHandler(BaseHTTPRequestHandler):
             if length is None:
                 return
             if length > 0:
-                self.rfile.read(length)
+                try:
+                    self.rfile.read(length)
+                except TimeoutError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "timed out while reading request body"})
+                    return
             try:
                 result = self.server.store.complete_session(sid)
                 self._send_json(HTTPStatus.OK, result)
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-            except LookupError as exc:
+            except ChecksumMismatchError as exc:
                 self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
-            except ValueError as exc:
+            except ConflictError as exc:
                 self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            except InsufficientStorageError as exc:
+                self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+            except OSError as exc:
+                self._send_os_error(exc)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
@@ -711,18 +916,24 @@ class UploadHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
         except FileNotFoundError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-        except PermissionError as exc:
+        except ConflictError as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-        except ValueError as exc:
+        except (ValueError, ClientTransferError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except IOError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except InsufficientStorageError as exc:
+            self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+        except OSError as exc:
+            self._send_os_error(exc)
 
     def do_PUT(self) -> None:
         if not self._check_auth():
             return
         path = self._route_path()
-        if not path.startswith("/upload/") or path.startswith("/upload/sessions"):
+        if (
+            not path.startswith("/upload/")
+            or path == "/upload/sessions"
+            or path.startswith("/upload/sessions/")
+        ):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         length = self._content_length(max_bytes=self.server.store.max_chunk_bytes)
@@ -733,12 +944,16 @@ class UploadHandler(BaseHTTPRequestHandler):
             expected_sha = validate_sha256(self.headers.get("X-Content-SHA256"))
             result = self.server.store.put_direct(relpath, length, expected_sha, self.rfile)
             self._send_json(HTTPStatus.OK, result)
-        except ValueError as exc:
+        except (ValueError, ClientTransferError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except LookupError as exc:
+        except ConflictError as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+        except ChecksumMismatchError as exc:
             self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": str(exc)})
-        except OSError as exc:
+        except InsufficientStorageError as exc:
             self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+        except OSError as exc:
+            self._send_os_error(exc)
 
     def do_DELETE(self) -> None:
         if not self._check_auth():
@@ -751,6 +966,8 @@ class UploadHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"deleted": sid})
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except OSError as exc:
+                self._send_os_error(exc)
             return
         if path.startswith("/upload/"):
             try:
@@ -761,6 +978,10 @@ class UploadHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except InsufficientStorageError as exc:
+                self._send_json(HTTPStatus.INSUFFICIENT_STORAGE, {"error": str(exc)})
+            except OSError as exc:
+                self._send_os_error(exc)
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -779,6 +1000,7 @@ def main() -> int:
         max_file_bytes=_parse_int_env("MAX_FILE_BYTES", 2 * 1024 * 1024 * 1024),
         max_chunk_bytes=_parse_int_env("MAX_CHUNK_BYTES", 50 * 1024 * 1024),
         min_free_bytes=_parse_int_env("MIN_FREE_BYTES", 1 * 1024 * 1024 * 1024),
+        max_active_sessions=_parse_int_env("MAX_ACTIVE_SESSIONS", DEFAULT_MAX_ACTIVE_SESSIONS),
     )
 
     httpd = UploadServer((host, port), store, token)

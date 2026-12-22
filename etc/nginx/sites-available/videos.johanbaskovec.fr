@@ -12,6 +12,16 @@ server {
     root /var/www/videos;
     index index.html;
 
+    # Ensure media/subtitle extensions missing from default mime.types are
+    # served with accurate Content-Type under X-Content-Type-Options: nosniff.
+    include /etc/nginx/mime.types;
+    types {
+        text/vtt            vtt;
+        text/plain          srt;
+        audio/wav           wav;
+        video/x-matroska    mkv;
+    }
+
     # Never expose hidden staging files (.uploads/) or dotfiles.
     location ~ /\. {
         return 404;
@@ -24,11 +34,16 @@ server {
         proxy_pass http://127.0.0.1:3005;
         include snippets/proxy-app.conf;
         proxy_set_header Cookie "";
+        proxy_set_header Upgrade "";
+        proxy_set_header Connection "close";
         proxy_request_buffering off;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+        proxy_hide_header Cache-Control;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
         add_header X-Robots-Tag "noindex, nofollow" always;
     }
 
