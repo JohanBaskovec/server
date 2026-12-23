@@ -1,0 +1,36 @@
+[Unit]
+Description=Copy the maraichage course database to /var/backups/maraichage
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/backup-apps
+# Its own user, so SQLite's side files keep the right owner.
+Environment=APPS=maraichage DEST=/var/backups/maraichage
+User=maraichage
+Group=maraichage
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/maraichage
+# SQLite needs to write the database's -shm side file even to read it.
+ReadWritePaths=/var/lib/maraichage
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/backups/apps -/var/backups/site -/var/backups/live
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=

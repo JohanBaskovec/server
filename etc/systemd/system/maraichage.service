@@ -1,0 +1,55 @@
+[Unit]
+Description=L'Atelier du Sol Vivant — maraichage.johanbaskovec.fr (Rust/Axum)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Put there by deploy-live maraichage, from GitHub's builds of the dev branch.
+ExecStart=/usr/local/bin/maraichage
+Environment=DATABASE_URL=sqlite:///var/lib/maraichage/maraichage.db
+Environment=BIND=127.0.0.1:3006
+Environment=MARAICHAGE_SECURE_COOKIE=true
+Environment=RUST_LOG=maraichage=info,tower_http=info
+Environment=NO_COLOR=1
+StateDirectory=maraichage
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2
+
+# A user of its own: its SQLite database (learners' accounts and progress) is
+# out of the other sites' reach, and theirs out of its reach. Made once: see
+# "Made once" in the README of https://github.com/JohanBaskovec/server.
+User=maraichage
+Group=maraichage
+UMask=0077
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/lib/contact-mail-alert -/var/backups
+# Only nginx on localhost talks to it; it never makes outbound connections.
+IPAddressDeny=any
+IPAddressAllow=localhost
+ProtectProc=invisible
+MemoryMax=256M
+TasksMax=100
+
+# Sandboxing: the process can only write to its state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

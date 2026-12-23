@@ -93,7 +93,7 @@ keep_build() { # repository commit programs...
 
 # Repositories whose dev.yml publishes GitHub's proofs: their programs are
 # only installed with one.
-PROVEN="cloud voyage_voyage personal_website_terminal"
+PROVEN="cloud voyage_voyage personal_website_terminal lecon-maraichage"
 
 update() { # [--keep-only] repository apps...
     local run=yes
@@ -148,4 +148,5 @@ update() { # [--keep-only] repository apps...
 update cloud todo calendar notes || status=1
 update personal_website_terminal site || status=1
 update --keep-only voyage_voyage voyage || status=1
+update --keep-only lecon-maraichage maraichage || status=1
 exit $status
