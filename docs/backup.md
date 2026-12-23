@@ -3,17 +3,19 @@
 Every night (03:30, server time) `backup-apps.timer` copies each app's SQLite
 database to `/var/backups/apps/YYYY-MM-DD/<app>.db.gz` and keeps 14 days.
 `backup-site.timer` does the same for the website, as its own user `website`,
-in `/var/backups/site/` (the same script, with `APPS=site`). The
+in `/var/backups/site/` (the same script, with `APPS=site`). `backup-maraichage.timer`
+does the same for `maraichage`, as user `maraichage`, in `/var/backups/maraichage/`. The
 copies are checked (`PRAGMA integrity_check`) before being kept. Contabo's daily
 server backup includes these folders too. Voyage makes its own nightly copy of
 its database, in `/var/lib/voyage/backups/` (settings `VOYAGE_BACKUP_*`).
 
 Install:
 
-    server-config install /usr/local/sbin/backup-apps /etc/systemd/system/backup-{apps,site}.{service,timer}
+    server-config install /usr/local/sbin/backup-apps /etc/systemd/system/backup-{apps,site,maraichage}.{service,timer}
     install -d -o webapps -g webapps -m 700 /var/backups/apps
     install -d -o website -g website -m 700 /var/backups/site
-    systemctl daemon-reload && systemctl enable --now backup-apps.timer backup-site.timer
+    install -d -o maraichage -g maraichage -m 700 /var/backups/maraichage
+    systemctl daemon-reload && systemctl enable --now backup-apps.timer backup-site.timer backup-maraichage.timer
 
 Check: `ls /var/backups/apps /var/backups/site`, `journalctl -u backup-apps -u backup-site`,
 `systemctl list-timers 'backup-*'`. Run now: `systemctl start backup-apps backup-site`.

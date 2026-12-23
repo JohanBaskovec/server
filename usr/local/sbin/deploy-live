@@ -4,6 +4,7 @@
 #   deploy-live cloud        todo, calendar and notes
 #   deploy-live site         johanbaskovec.fr
 #   deploy-live voyage       voyage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
+#   deploy-live maraichage   maraichage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
 #   deploy-live try cloud    only the trial below, with the newest dev build
 # First a trial: the new programs start on a copy of the live data. Then the
 # apps stop for a few seconds, for a backup and the new programs. If one doesn't
@@ -21,7 +22,8 @@ case ${1:-} in
 cloud) repo=cloud units=(todo calendar notes) ;;
 site) repo=personal_website_terminal units=(site) ;;
 voyage) repo=voyage_voyage units=(voyage) ;;
-*) echo "usage: deploy-live [try] cloud|site|voyage" >&2; exit 2 ;;
+maraichage) repo=lecon-maraichage units=(maraichage) ;;
+*) echo "usage: deploy-live [try] cloud|site|voyage|maraichage" >&2; exit 2 ;;
 esac
 say() { echo "== $*"; }
 fail() { echo "deploy-live: $*" >&2; exit 1; }

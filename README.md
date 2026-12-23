@@ -51,13 +51,14 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `voyage` | voyage.johanbaskovec.fr, a travel diary ([voyage_voyage](https://github.com/JohanBaskovec/voyage_voyage)), settings in `etc/voyage/voyage.env`; its accounts and zones with `voyage-admin` | `voyage` | 8471 |
 | `valhalla` | routes on the OpenStreetMap map, for voyage's track ([docs/valhalla.md](docs/valhalla.md)) | dynamic | 8002 |
 | `videos` | videos.johanbaskovec.fr, public video hosting in `/var/www/videos` + token-protected chunked `/upload/` API (`usr/local/bin/videos-upload`) | `videos` | 3005 |
+| `maraichage` | maraichage.johanbaskovec.fr, organic manual market-gardening course ([lecon-maraichage](https://github.com/JohanBaskovec/lecon-maraichage)) | `maraichage` | 3006 |
 | (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
 
 - **Users:** the apps share one accounts database, so they run as one user.
   The site, with its public contact form, has its own: it can't read the apps'
-  data. Same for voyage, videos, and for the dev copies, which can't read the
+  data. Same for voyage, videos, maraichage, and for the dev copies, which can't read the
   live data either.
 - **Programs:** all built by GitHub from the `dev` branches, fetched by the
   server (`dev-update`) and put live by hand (`deploy-live`). GitHub has no
@@ -119,3 +120,8 @@ remove the old way:
     rm /etc/sudoers.d/voyage-deploy /usr/local/sbin/voyage-deploy /usr/local/bin/voyage.prev
 
 The user `voyage` and `/var/lib/voyage` stay: they're its data.
+
+The `maraichage` user and backup directory (for `maraichage.johanbaskovec.fr`):
+
+    useradd --system --no-create-home --shell /usr/sbin/nologin maraichage
+    install -d -o maraichage -g maraichage -m 700 /var/lib/maraichage /var/backups/maraichage
