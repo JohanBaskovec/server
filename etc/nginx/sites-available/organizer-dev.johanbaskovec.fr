@@ -26,6 +26,18 @@ server {
         proxy_pass http://127.0.0.1:3100;
         include snippets/dev-api.conf;
     }
+    # Plaintext shopping list: session cookie (app) or Bearer token (AI), so keep Authorization.
+    location ~ ^/todo/api/shopping(?:/(?:sync|token|clear-done|items(?:/[^/]+)?))?\z {
+        client_max_body_size 2m;
+        rewrite (?s)^/todo(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:3100;
+        include snippets/proxy-app.conf;
+        proxy_set_header Cookie $dev_cookie;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
     location ~ ^/todo/api/(?:prelogin|login|register|recover/start|recover/finish|password)\z {
         client_max_body_size 32k;
         limit_req zone=login burst=10 nodelay;
