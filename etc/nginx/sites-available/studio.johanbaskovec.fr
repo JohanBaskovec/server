@@ -1,0 +1,58 @@
+# Collaborative C/WASM music studio — studio.johanbaskovec.fr (claude_music).
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name studio.johanbaskovec.fr;
+    include snippets/tls-johanbaskovec.fr.conf;
+
+    client_max_body_size 128k;
+
+    # Live Server-Sent Events stream: disable buffering and keep connection open.
+    location = /api/events {
+        proxy_pass http://127.0.0.1:3007;
+        include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "no-cache, no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    # Brute-force protection on token login.
+    location = /api/auth {
+        client_max_body_size 4k;
+        limit_req zone=login burst=10 nodelay;
+        error_page 429 = @too_many;
+        proxy_pass http://127.0.0.1:3007;
+        include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    # Studio UI (embedded C/WASM) and token-protected JSON/WAV API.
+    location / {
+        proxy_pass http://127.0.0.1:3007;
+        include snippets/proxy-app.conf;
+        proxy_set_header Cookie $live_cookie;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+
+    location @too_many {
+        default_type application/json;
+        return 429 '{"error":"Trop de tentatives, réessayez dans une minute."}';
+    }
+}

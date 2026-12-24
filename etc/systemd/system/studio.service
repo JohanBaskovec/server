@@ -1,0 +1,53 @@
+[Unit]
+Description=Collaborative C/WASM music studio — studio.johanbaskovec.fr (claude_music)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/studio
+Environment=BIND=127.0.0.1:3007
+Environment=DATA_DIR=/var/lib/studio
+# Bearer / cookie secret required for all /api/* endpoints (root only on disk).
+LoadCredential=studio-token:/etc/credstore/studio-token
+StateDirectory=studio
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2
+
+# A user of its own: it can only write to /var/lib/studio, with zero access to
+# the apps, site, voyage, videos, maraichage, ntfy, or backups. Made once: see
+# "Made once" in the README of https://github.com/JohanBaskovec/server.
+User=studio
+Group=studio
+UMask=0077
+InaccessiblePaths=-/var/lib/accounts -/var/lib/todo -/var/lib/calendar -/var/lib/notes -/var/lib/site -/var/lib/dev -/var/lib/ntfy -/var/lib/voyage -/var/lib/maraichage -/var/lib/contact-mail-alert -/var/backups
+# Only local nginx talks to it; it never makes outbound connections.
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+TasksMax=64
+
+# Sandboxing: pure C binary with embedded WASM, no JIT, writes only to /var/lib/studio.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
