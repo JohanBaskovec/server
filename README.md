@@ -52,6 +52,7 @@ Then it updates itself like any file: `server-config install /usr/local/sbin/ser
 | `valhalla` | routes on the OpenStreetMap map, for voyage's track ([docs/valhalla.md](docs/valhalla.md)) | dynamic | 8002 |
 | `videos` | videos.johanbaskovec.fr, public video hosting in `/var/www/videos` + token-protected chunked `/upload/` API (`usr/local/bin/videos-upload`) | `videos` | 3005 |
 | `maraichage` | maraichage.johanbaskovec.fr, organic manual market-gardening course ([lecon-maraichage](https://github.com/JohanBaskovec/lecon-maraichage)) | `maraichage` | 3006 |
+| `studio` | studio.johanbaskovec.fr, real-time collaborative C/WASM music studio ([claude_music](https://github.com/JohanBaskovec/claude_music)), token in `/etc/credstore/studio-token` | `studio` | 3007 |
 | (nginx only) | crypto.johanbaskovec.fr, static files in `/var/www/crypto-steps` ([crypto_course](https://github.com/JohanBaskovec/crypto_course), `make web`) | | |
 
 All behind nginx (`etc/nginx/`), itself behind Cloudflare.
@@ -125,3 +126,11 @@ The `maraichage` user and backup directory (for `maraichage.johanbaskovec.fr`):
 
     useradd --system --no-create-home --shell /usr/sbin/nologin maraichage
     install -d -o maraichage -g maraichage -m 700 /var/lib/maraichage /var/backups/maraichage
+
+The `studio` user, state directory, and access bearer token (for `studio.johanbaskovec.fr`):
+
+    useradd --system --no-create-home --shell /usr/sbin/nologin studio
+    install -d -o studio -g studio -m 700 /var/lib/studio
+    install -d -o root -g root -m 700 /etc/credstore
+    (umask 077 && openssl rand -hex 32 > /etc/credstore/studio-token)
+
