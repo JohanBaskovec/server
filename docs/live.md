@@ -4,6 +4,7 @@
     deploy-live site         # johanbaskovec.fr
     deploy-live voyage       # voyage.johanbaskovec.fr
     deploy-live maraichage   # maraichage.johanbaskovec.fr
+    deploy-live studio       # studio.johanbaskovec.fr
     deploy-live try cloud    # only a trial of the newest dev build; changes nothing
 
 Only run by hand, as root, when the change should really go live. First merge
