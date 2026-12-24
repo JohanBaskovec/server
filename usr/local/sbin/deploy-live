@@ -5,6 +5,7 @@
 #   deploy-live site         johanbaskovec.fr
 #   deploy-live voyage       voyage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
 #   deploy-live maraichage   maraichage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
+#   deploy-live studio       studio.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
 #   deploy-live try cloud    only the trial below, with the newest dev build
 # First a trial: the new programs start on a copy of the live data. Then the
 # apps stop for a few seconds, for a backup and the new programs. If one doesn't
@@ -23,7 +24,8 @@ cloud) repo=cloud units=(todo calendar notes) ;;
 site) repo=personal_website_terminal units=(site) ;;
 voyage) repo=voyage_voyage units=(voyage) ;;
 maraichage) repo=lecon-maraichage units=(maraichage) ;;
-*) echo "usage: deploy-live [try] cloud|site|voyage|maraichage" >&2; exit 2 ;;
+studio) repo=claude_music units=(studio) ;;
+*) echo "usage: deploy-live [try] cloud|site|voyage|maraichage|studio" >&2; exit 2 ;;
 esac
 say() { echo "== $*"; }
 fail() { echo "deploy-live: $*" >&2; exit 1; }
@@ -56,11 +58,12 @@ for unit in "${units[@]}"; do
     bind[$unit]=$(setting "$unit" BIND)
     [ -n "${bind[$unit]}" ] || bind[$unit]=$(setting "$unit" VOYAGE_BIND)
     user[$unit]=$(systemctl show -p User --value "$unit")
-    for name in DATABASE_URL ACCOUNTS_DATABASE_URL VOYAGE_DATA_DIR; do
+    for name in DATABASE_URL ACCOUNTS_DATABASE_URL VOYAGE_DATA_DIR DATA_DIR; do
         db=$(setting "$unit" $name)
         db=${db#sqlite://}
         [ -n "$db" ] || continue
         [ $name != VOYAGE_DATA_DIR ] || db=$db/voyage.sqlite # its photos aren't touched by a new version
+        [ $name != DATA_DIR ] || db=$db/session.json
         [ -f "$db" ] || fail "$unit: no database $db"
         dbs[$unit]+="$name=$db "
         [[ " ${alldbs[*]} " == *" $db "* ]] || alldbs+=("$db")
@@ -88,11 +91,15 @@ all_answer() {
 }
 
 copy_db() { # from to
+    if [[ $1 == *.json ]]; then
+        cp -p "$1" "$2"
+        return 0
+    fi
     sqlite3 -cmd ".timeout 5000" "$1" ".backup '$2'"
     [ "$(sqlite3 -cmd ".timeout 5000" "$2" 'PRAGMA integrity_check')" = ok ] || fail "$1: the copy is damaged"
 }
 # The format of the data: which migrations ran.
-format() { for db in "${alldbs[@]}"; do sqlite3 -cmd ".timeout 5000" -readonly "$db" 'SELECT version, hex(checksum) FROM _sqlx_migrations ORDER BY version' 2>/dev/null || true; echo; done; }
+format() { for db in "${alldbs[@]}"; do [[ $db != *.json ]] || continue; sqlite3 -cmd ".timeout 5000" -readonly "$db" 'SELECT version, hex(checksum) FROM _sqlx_migrations ORDER BY version' 2>/dev/null || true; echo; done; }
 
 workdir='' trial='' changed=no backup='' backed_up=no old_format=''
 finish() {
@@ -249,6 +256,7 @@ for unit in "${units[@]}"; do
     for pair in ${dbs[$unit]}; do
         case ${pair%%=*} in
         VOYAGE_DATA_DIR) environment+=("--setenv=VOYAGE_DATA_DIR=$trial") ;; # the copy is $trial/voyage.sqlite
+        DATA_DIR) environment+=("--setenv=DATA_DIR=$trial" "--setenv=STUDIO_TOKEN=deploy-live-trial-token-00000000") ;;
         *) environment+=("--setenv=${pair%%=*}=sqlite://$trial/${pair##*/}") ;;
         esac
     done
