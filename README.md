@@ -61,9 +61,10 @@ All behind nginx (`etc/nginx/`), itself behind Cloudflare.
   The site, with its public contact form, has its own: it can't read the apps'
   data. Same for voyage, videos, maraichage, and for the dev copies, which can't read the
   live data either.
-- **Programs:** all built by GitHub from the `dev` branches, fetched by the
-  server (`dev-update`) and put live by hand (`deploy-live`). GitHub has no
-  access to the server.
+- **Programs:** built by GitHub from the `dev` branches (or `main` for
+  single-branch repos like `lecon-maraichage`), fetched by the server
+  (`dev-update`) and put live by hand (`deploy-live`). GitHub has no access to
+  the server.
 - **nginx:** one file per site in `sites-available/` (enabled by symlinks in
   `sites-enabled/`), Cloudflare real-IP and login rate limiting in `conf.d/`.
 - **TLS:** Cloudflare Origin Certificate in `/etc/ssl/cloudflare/` (not here).

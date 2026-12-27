@@ -4,7 +4,7 @@
 #   deploy-live cloud        todo, calendar and notes
 #   deploy-live site         johanbaskovec.fr
 #   deploy-live voyage       voyage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
-#   deploy-live maraichage   maraichage.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
+#   deploy-live maraichage   maraichage.johanbaskovec.fr (no dev site; built directly from main)
 #   deploy-live studio       studio.johanbaskovec.fr (no dev site: dev-update only keeps its builds)
 #   deploy-live try cloud    only the trial below, with the newest dev build
 # First a trial: the new programs start on a copy of the live data. Then the
@@ -19,11 +19,12 @@ KEEP=5 # backups, by project
 
 trying=no
 [ "${1:-}" != try ] || { trying=yes; shift; }
+branch=dev workflow=.github/workflows/dev.yml
 case ${1:-} in
 cloud) repo=cloud units=(todo calendar notes) ;;
 site) repo=personal_website_terminal units=(site) ;;
 voyage) repo=voyage_voyage units=(voyage) ;;
-maraichage) repo=lecon-maraichage units=(maraichage) ;;
+maraichage) repo=lecon-maraichage units=(maraichage) branch=main workflow=.github/workflows/build.yml ;;
 studio) repo=claude_music units=(studio) ;;
 *) echo "usage: deploy-live [try] cloud|site|voyage|maraichage|studio" >&2; exit 2 ;;
 esac
@@ -161,7 +162,13 @@ install -d -m 755 "$staged"
 (
     flock 8
     build=$BUILDS/$repo/$commit
-    [ -d "$build" ] || fail "no tested build of ${commit:0:7} here. Merge dev into main without a new commit (fast-forward), and wait for the dev sites to have it."
+    if [ ! -d "$build" ]; then
+        if [ "$branch" = main ]; then
+            fail "no tested build of ${commit:0:7} here. Wait for GitHub Actions (${workflow##*/}) and dev-update to fetch it."
+        else
+            fail "no tested build of ${commit:0:7} here. Merge dev into main without a new commit (fast-forward), and wait for the dev sites to have it."
+        fi
+    fi
     for unit in "${units[@]}"; do
         name=${program[$unit]##*/}
         [ -f "$build/$name" ] && [ ! -L "$build/$name" ] || fail "the build has no $name"
@@ -175,11 +182,12 @@ for unit in "${units[@]}"; do
 done
 
 # Were these very programs built by GitHub, from this commit? GitHub publishes a
-# signed Sigstore proof for each (dev.yml, "attest-build-provenance"), found by
-# the program's sha256. We fetch the bundle(s) publicly, filter to matching
-# subject name/repo/commit, then cryptographically verify the DSSE signature,
-# Fulcio certificate, Rekor entry and OIDC workflow identity offline with
-# `gh attestation verify --bundle` (no GitHub login needed). See docs/live.md.
+# signed Sigstore proof for each (dev.yml/build.yml, "attest-build-provenance"),
+# found by the program's sha256. We fetch the bundle(s) publicly, filter to
+# matching subject name/repo/commit/workflow/branch, then cryptographically
+# verify the DSSE signature, Fulcio certificate, Rekor entry and OIDC workflow
+# identity offline with `gh attestation verify --bundle` (no GitHub login
+# needed). See docs/live.md.
 built_by_github() { # program
     local digest name answer bundle_file
     digest=$(sha256sum "$1" | cut -d' ' -f1)
@@ -189,7 +197,7 @@ built_by_github() { # program
     bundle_file=$workdir/attestation-$name.jsonl
     python3 -I -c '
 import base64, json, os, sys, urllib.parse, urllib.request
-repo, commit, digest, name, out_path = sys.argv[1:]
+repo, commit, digest, name, out_path, branch, workflow_path = sys.argv[1:]
 repo_url = f"https://github.com/johanbaskovec/{repo}".lower()
 matched = []
 for attestation in json.loads(sys.stdin.read()).get("attestations", []):
@@ -210,7 +218,7 @@ for attestation in json.loads(sys.stdin.read()).get("attestations", []):
     workflow = build["externalParameters"]["workflow"]
     if (any(s.get("digest", {}).get("sha256") == digest and os.path.basename(s.get("name", "")) == name for s in statement.get("subject", []))
             and workflow["repository"].lower() == repo_url
-            and workflow["path"] == ".github/workflows/dev.yml" and workflow["ref"] == "refs/heads/dev"
+            and workflow["path"] == workflow_path and workflow["ref"] == f"refs/heads/{branch}"
             and any(d.get("digest", {}).get("gitCommit") == commit
                     and (d.get("uri", "").lower() == f"git+{repo_url}" or d.get("uri", "").lower().startswith(f"git+{repo_url}@"))
                     for d in build.get("resolvedDependencies", []))):
@@ -220,12 +228,12 @@ if not matched:
 with open(out_path, "w") as f:
     for b in matched:
         f.write(json.dumps(b) + "\n")
-' "$repo" "$commit" "$digest" "$name" "$bundle_file" <<<"$answer" || return 1
+' "$repo" "$commit" "$digest" "$name" "$bundle_file" "$branch" "$workflow" <<<"$answer" || return 1
     HOME="$workdir" gh attestation verify "$1" \
         --bundle "$bundle_file" \
         --repo "JohanBaskovec/$repo" \
-        --signer-workflow "JohanBaskovec/$repo/.github/workflows/dev.yml" \
-        --source-ref "refs/heads/dev" \
+        --signer-workflow "JohanBaskovec/$repo/$workflow" \
+        --source-ref "refs/heads/$branch" \
         --source-digest "$commit" \
         --deny-self-hosted-runners >/dev/null
 }
