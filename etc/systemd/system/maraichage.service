@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Put there by deploy-live maraichage, from GitHub's builds of the dev branch.
+# Put there by deploy-live maraichage, from GitHub's builds of the main branch.
 ExecStart=/usr/local/bin/maraichage
 Environment=DATABASE_URL=sqlite:///var/lib/maraichage/maraichage.db
 Environment=BIND=127.0.0.1:3006

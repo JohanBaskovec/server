@@ -7,34 +7,37 @@
     deploy-live studio       # studio.johanbaskovec.fr
     deploy-live try cloud    # only a trial of the newest dev build; changes nothing
 
-Only run by hand, as root, when the change should really go live. First merge
-`dev` into `main` without a new commit, so that `main` is exactly what was
-tested. Not from the server, which can't write to GitHub: from a computer or
-Termux, in the app's repository:
+Only run by hand, as root, when the change should really go live. For projects
+with a `dev` branch, first merge `dev` into `main` without a new commit, so that
+`main` is exactly what was tested. Not from the server, which can't write to
+GitHub: from a computer or Termux, in the app's repository:
 
     git fetch && git push origin origin/dev:main
 
+(`lecon-maraichage` has no `dev` branch: it builds directly from `main` via
+`.github/workflows/build.yml` and release `main-build`.)
+
 The server needs no GitHub access at all: it only reads public things (the
-`main` commit, the dev builds and their proofs).
+`main` commit, the builds and their proofs).
 
 Nothing is built on the server: `dev-update` keeps the last 10 builds that
-passed GitHub's tests and were installed on the dev sites
-(`/opt/dev/builds/<repository>/<commit>/`), and `deploy-live` takes the one of
-`main`. If it isn't there, it says so and stops. Voyage has no dev site:
-`dev-update` only checks and keeps its builds, and the trial below is the
-first time it runs on the server.
+passed GitHub's tests (`/opt/dev/builds/<repository>/<commit>/`), and
+`deploy-live` takes the one of `main`. If it isn't there, it says so and stops.
+Voyage, maraichage and studio have no dev site: `dev-update` only checks and
+keeps their builds, and the trial below is the first time they run on the server.
 
 ## What it does
 
 0. **Origin:** GitHub publishes a signed Sigstore proof for each program it builds
-   (`dev.yml`, "attest-build-provenance"). `deploy-live` asks GitHub for
-   the proof of each program, by its sha256, and verifies its cryptographic
-   signature, Fulcio certificate, Rekor entry and OIDC workflow identity offline
-   with `gh attestation verify --bundle` (no GitHub login needed): it stops if
-   the program wasn't built on GitHub-hosted runners by `dev.yml` on `dev` from
-   this very commit. Builds made before this check have no proof: put a newer
-   commit live. Needs `python3` and `gh` with `attestation verify` (from
-   GitHub's official Debian repository `https://cli.github.com/packages`;
+   (`dev.yml` on `dev`, or `build.yml` on `main` for `lecon-maraichage`, via
+   "attest-build-provenance"). `deploy-live` asks GitHub for the proof of each
+   program, by its sha256, and verifies its cryptographic signature, Fulcio
+   certificate, Rekor entry and OIDC workflow identity offline with
+   `gh attestation verify --bundle` (no GitHub login needed): it stops if the
+   program wasn't built on GitHub-hosted runners by the expected workflow and
+   branch from this very commit. Builds made before this check have no proof:
+   put a newer commit live. Needs `python3` and `gh` with `attestation verify`
+   (from GitHub's official Debian repository `https://cli.github.com/packages`;
    Debian 13's packaged `gh` 2.46 is too old).
 1. **Trial:** each new program starts on a copy of the live data, without a
    network, so it can't send the e-mails in it. For voyage, a copy of its

@@ -26,10 +26,13 @@ The Android app comes along: see below.
 
 It keeps the last 10 builds in `/opt/dev/builds/`, for going live.
 
-voyage_voyage has no dev site: its builds are checked the same way and only
-kept, for `deploy-live voyage`.
+voyage_voyage, claude_music and lecon-maraichage have no dev site: their builds
+are checked the same way and only kept, for `deploy-live`. `lecon-maraichage`
+has no `dev` branch and builds directly from `main` (`.github/workflows/build.yml`,
+release `main-build`).
 
-Going live is separate and manual: merge `dev` into `main`, then run `deploy-live`
+Going live is separate and manual: merge `dev` into `main` (except for
+`lecon-maraichage`, which already builds on `main`), then run `deploy-live`
 on the server, see [live.md](live.md).
 
 ## "Organizer dev", the Android app
