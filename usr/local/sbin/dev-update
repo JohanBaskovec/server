@@ -121,7 +121,7 @@ update() { # [--keep-only] [--main] repository apps...
     commit=${BASH_REMATCH[1]} sum=${BASH_REMATCH[2]}
     [ "$version" != "$(cat "$VERSIONS/$repo" 2>/dev/null)" ] || return 0
 
-    curl -fsSL --proto =https --proto-redir =https -m 120 --max-filesize 100000000 "$url/build.tar.gz" -o "$tmp/build.tar.gz" || { echo "$repo: download failed"; return 1; }
+    curl -fsSL --proto =https --proto-redir =https -m 180 --max-filesize 300000000 "$url/build.tar.gz" -o "$tmp/build.tar.gz" || { echo "$repo: download failed"; return 1; }
     # A newer build being uploaded right now doesn't match yet: next time.
     echo "$sum  $tmp/build.tar.gz" | sha256sum -c --status || { echo "$repo: checksum doesn't match (yet)"; return 0; }
     rm -rf "$tmp/new" && mkdir "$tmp/new"
